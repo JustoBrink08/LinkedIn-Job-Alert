@@ -253,6 +253,64 @@ class PipelineAndStateTests(unittest.TestCase):
             # Missing resume returns exit code 2 instead of crashing.
             self.assertEqual(main(["tailor", str(jd_a), "--resume", str(tmp / "missing.md"), "--config", str(cfg_path)]), 2)
 
+            # AgentReachError on URL returns exit code 1 instead of crashing.
+            with patch("linkedin_job_alert.cli.client_from_config") as mock_err_factory:
+                mock_err_factory.return_value.read_linkedin_job.side_effect = AgentReachError("NEED_LOGIN", "Login needed")
+                self.assertEqual(main(["tailor", "https://www.linkedin.com/jobs/view/999", "--config", str(cfg_path)]), 1)
+
+    def test_missing_resume_with_zero_matches_exits_zero_and_run2_keeps_raw_job_type(self) -> None:
+        now = datetime(2026, 12, 14, 20, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cfg_path = tmp / "config.json"
+            cfg_path.write_text(json.dumps({
+                "searches": [{"name": "swe", "query": "SWE"}],
+                "filters": {"max_age_hours": 24, "job_types": ["internship"]},
+                "ats": {"base_resume_path": str(tmp / "missing_resume.md"), "auto_tailor_new_jobs": True},
+                "state": {"db_path": str(tmp / "jobs.db")},
+                "notifications": {"macos_notification": False, "digest_path": str(tmp / "digest.md")},
+            }))
+            with patch("linkedin_job_alert.cli.run_check_once", wraps=run_check_once), patch(
+                "linkedin_job_alert.pipeline.client_from_config", return_value=_FakeClient([])
+            ):
+                self.assertEqual(main(["--config", str(cfg_path)]), 0)
+
+            # Run 1 gets raw employment_type from read_linkedin_job; Run 2 keeps it via DB raw restore.
+            cfg = self._base_config(tmp, tmp / "missing_resume.md")
+            snippet = JobListing(
+                job_id="55",
+                title="Software Engineer",
+                company="Acme",
+                location="Remote",
+                url="https://www.linkedin.com/jobs/view/55",
+                posted_at="2026-12-14T18:00:00Z",
+                age_hours=2.0,
+                description="Remote Python.",
+            )
+
+            class _RawClient(_FakeClient):
+                def read_linkedin_job(self, url: str, **kwargs):
+                    self.read_calls += 1
+                    return JobListing(
+                        job_id="55",
+                        title="Software Engineer",
+                        company="Acme",
+                        location="Remote",
+                        url=url,
+                        posted_at="2026-12-14T18:00:00Z",
+                        age_hours=2.0,
+                        description="Remote Python role.",
+                        raw={"employment_type": "internship"},
+                    )
+
+            rc_client = _RawClient([snippet])
+            store = StateStore(cfg.db_path)
+            s1 = run_check_once(cfg, client=rc_client, store=store, now=now)
+            self.assertEqual(len(s1.matched_24h_jobs), 1)
+            s2 = run_check_once(cfg, client=rc_client, store=store, now=now)
+            self.assertEqual(rc_client.read_calls, 1)
+            self.assertEqual(len(s2.matched_24h_jobs), 1)
+
     def test_auto_init_creates_nonempty_config_and_resume_outside_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             old_cwd = os.getcwd()

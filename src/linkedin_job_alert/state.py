@@ -65,14 +65,6 @@ class StateStore:
         with self._connect() as conn:
             return conn.execute("SELECT 1 FROM seen_jobs LIMIT 1").fetchone() is not None
 
-    def is_notified(self, job_id: str) -> bool:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT notified_at FROM seen_jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-            return bool(row and row["notified_at"])
-
     def upsert_job(self, job: JobListing) -> bool:
         """Insert or update a job listing. Returns True if this job_id is newly seen."""
         now_iso = _utc_now_iso()
@@ -181,6 +173,7 @@ class StateStore:
             work_mode=row["work_mode"] or "unknown",
             experience_level=row["experience_level"] or "unknown",
             match_score=float(row["match_score"] or 0.0),
+            raw={"employment_type": row["job_type"]} if row["job_type"] and row["job_type"] != "unknown" else {},
         )
 
     def get_notified_jobs_map(self) -> dict[str, JobListing]:

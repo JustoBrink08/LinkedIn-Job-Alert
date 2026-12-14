@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from .agent_reach_client import client_from_config
+from .agent_reach_client import AgentReachError, client_from_config
 from .ats_tailor import format_ats_report, read_resume_text, tailor_resume
 from .config import load_config
 from .filters import filter_listings
@@ -53,6 +53,7 @@ def _print_check_summary(summary: CheckSummary, max_age_hours: float, *, as_json
                 for k, v in summary.tailored_results.items()
             },
             "notifications": summary.notification_results,
+            "warnings": summary.warnings,
             "errors": summary.errors,
         }, indent=2))
         return
@@ -72,8 +73,8 @@ def _print_check_summary(summary: CheckSummary, max_age_hours: float, *, as_json
                 f"(ATS match {res.match_score_before}% -> {res.match_score_after}%, "
                 f"audit={'PASS' if res.audit.passed else 'CHECK'})"
             )
-    for err in summary.errors:
-        print(f"Warning: {err}", file=sys.stderr)
+    for msg in (*summary.warnings, *summary.errors):
+        print(f"Warning: {msg}", file=sys.stderr)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -140,7 +141,11 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
 
     target = args.target.strip()
     if target.startswith(("http://", "https://")):
-        job = client_from_config(cfg).read_linkedin_job(target, backend=cfg.agent_reach.backend)
+        try:
+            job = client_from_config(cfg).read_linkedin_job(target, backend=cfg.agent_reach.backend)
+        except AgentReachError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         if job is None:
             print(f"Could not read job from {target}", file=sys.stderr)
             return 1

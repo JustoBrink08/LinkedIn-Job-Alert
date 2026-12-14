@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import sys
 from pathlib import Path
@@ -67,7 +68,7 @@ def ensure_default_workspace(
 
     example_cfg = _resolve_template("config.example.json")
     example_resume = _resolve_template("examples/resume.example.md")
-    raw = json.loads(example_cfg.read_text(encoding="utf-8")) if example_cfg else dict(_FALLBACK_CONFIG)
+    raw = json.loads(example_cfg.read_text(encoding="utf-8")) if example_cfg else copy.deepcopy(_FALLBACK_CONFIG)
     if isinstance(raw, dict) and isinstance(raw.get("ats"), dict):
         raw["ats"]["base_resume_path"] = str(resume_path)
     config_path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")

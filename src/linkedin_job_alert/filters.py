@@ -106,9 +106,6 @@ def matches_filters(
     ):
         return False, "outside_time_window"
 
-    if filters.job_types and listing.job_type not in filters.job_types:
-        return False, f"job_type={listing.job_type}"
-
     company_lower = listing.company.lower()
     if filters.include_companies and not any(c.lower() in company_lower for c in filters.include_companies):
         return False, "company_not_in_allowlist"
@@ -122,6 +119,9 @@ def matches_filters(
 
     if skip_description_checks:
         return True, None
+
+    if filters.job_types and listing.job_type not in filters.job_types:
+        return False, f"job_type={listing.job_type}"
 
     if filters.work_modes and listing.work_mode not in filters.work_modes:
         return False, f"work_mode={listing.work_mode}"

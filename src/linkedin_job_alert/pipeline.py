@@ -26,6 +26,7 @@ class CheckSummary:
     first_run_suppressed: bool = False
     tailored_results: dict[str, AtsTailorResult] = field(default_factory=dict)
     notification_results: dict[str, bool | str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     fatal_error_code: str | None = None
 
@@ -41,6 +42,8 @@ def _merge_job_fields(job: JobListing, richer: JobListing) -> JobListing:
         job.company = richer.company
     if job.location == "Unspecified" and richer.location != "Unspecified":
         job.location = richer.location
+    if not job.raw and richer.raw:
+        job.raw = dict(richer.raw)
     return job
 
 
@@ -159,7 +162,7 @@ def run_check_once(
         if resume_path.is_file():
             base_resume_text = read_resume_text(resume_path)
         else:
-            summary.errors.append(f"Base resume not found at `{resume_path}`; skipped ATS tailoring.")
+            summary.warnings.append(f"Base resume not found at `{resume_path}`; skipped ATS tailoring.")
 
     unnotified_jobs: list[JobListing] = []
     for job in matched_jobs:
