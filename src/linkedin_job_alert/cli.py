@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import sys
 import time
@@ -110,7 +111,7 @@ def _cmd_jobs(args: argparse.Namespace) -> int:
         label = "Live"
     else:
         cached = StateStore(cfg.db_path).get_recent_24h_jobs(max_age_hours=cfg.filters.max_age_hours)
-        jobs = filter_listings(cached, cfg.filters)
+        jobs = filter_listings(cached, cfg.filters, reclassify=False)
         errors = []
         label = "Cached"
 
@@ -131,7 +132,12 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
     if args.mode:
         cfg.ats.mode = args.mode
 
-    base_resume = read_resume_text(cfg.ats.base_resume_path)
+    try:
+        base_resume = read_resume_text(cfg.ats.base_resume_path)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     target = args.target.strip()
     if target.startswith(("http://", "https://")):
         job = client_from_config(cfg).read_linkedin_job(target, backend=cfg.agent_reach.backend)
@@ -143,8 +149,9 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
         if not jd_path.is_file():
             print(f"Target must be a LinkedIn job URL or an existing file: {target}", file=sys.stderr)
             return 2
+        file_id = hashlib.sha256(str(jd_path.resolve()).encode("utf-8")).hexdigest()[:8]
         job = JobListing(
-            job_id="custom",
+            job_id=file_id,
             title=jd_path.stem.replace("-", " ").replace("_", " ").title(),
             company="Target Company",
             location="Unspecified",
@@ -165,38 +172,46 @@ def _normalize_argv(argv: list[str]) -> list[str]:
     if any(tok in {"-h", "--help"} for tok in argv):
         return argv
 
-    insert_at = 0
-    if len(argv) >= 2 and argv[0] == "--config":
-        insert_at = 2
-    elif argv and argv[0].startswith("--config="):
-        insert_at = 1
-
-    if insert_at < len(argv) and argv[insert_at] in _COMMANDS:
-        return argv
-    return [*argv[:insert_at], "run", *argv[insert_at:]]
+    skip_next = False
+    for tok in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--config":
+            skip_next = True
+            continue
+        if tok.startswith("--config="):
+            continue
+        if tok in _COMMANDS:
+            return argv
+    return ["run", *argv]
 
 
 def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--config", default=argparse.SUPPRESS, help="Config file path (default: config.json)")
+
     parser = argparse.ArgumentParser(
         prog="lja",
+        parents=[common],
         description="LinkedIn 24h job alerts & ATS resume tailor (powered by AgentReach). Defaults to `run`.",
     )
-    parser.add_argument("--config", default="config.json", help="Config file path (default: config.json)")
+    parser.set_defaults(config="config.json")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_run = sub.add_parser("run", help="Check <=24h jobs, notify, and tailor resumes (default)")
+    p_run = sub.add_parser("run", parents=[common], help="Check <=24h jobs, notify, and tailor resumes (default)")
     p_run.add_argument("--watch", action="store_true", help="Keep polling continuously on an interval")
     p_run.add_argument("--every", type=int, help="Polling interval in seconds when --watch is set")
     p_run.add_argument("--dry-run", action="store_true", help="Preview without saving state or sending alerts")
     p_run.add_argument("--json", action="store_true", help="Emit JSON output")
     p_run.set_defaults(func=_cmd_run)
 
-    p_jobs = sub.add_parser("jobs", help="Show all matching jobs posted within 24 hours")
+    p_jobs = sub.add_parser("jobs", parents=[common], help="Show all matching jobs posted within 24 hours")
     p_jobs.add_argument("--live", action="store_true", help="Query AgentReach live instead of cached results")
     p_jobs.add_argument("--json", action="store_true", help="Emit JSON output")
     p_jobs.set_defaults(func=_cmd_jobs)
 
-    p_tailor = sub.add_parser("tailor", help="Tailor your resume for a LinkedIn job URL or local JD file")
+    p_tailor = sub.add_parser("tailor", parents=[common], help="Tailor your resume for a LinkedIn job URL or local JD file")
     p_tailor.add_argument("target", help="LinkedIn job URL or path to a local job description file")
     p_tailor.add_argument("--resume", help="Override base resume path (.md or .txt)")
     p_tailor.add_argument("--mode", choices=["auto", "gemini", "deterministic"], help="Tailoring mode")

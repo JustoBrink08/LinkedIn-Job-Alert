@@ -90,9 +90,12 @@ def matches_filters(
     filters: FilterConfig,
     *,
     include_unknown_age_override: bool | None = None,
+    skip_description_checks: bool = False,
+    reclassify: bool = True,
 ) -> tuple[bool, str | None]:
     """Evaluate a listing against all configured 24h and user customization filters."""
-    classify_listing(listing)
+    if reclassify:
+        classify_listing(listing)
     score_listing(listing, filters)
 
     allow_unknown = filters.include_unknown_age if include_unknown_age_override is None else include_unknown_age_override
@@ -106,6 +109,20 @@ def matches_filters(
     if filters.job_types and listing.job_type not in filters.job_types:
         return False, f"job_type={listing.job_type}"
 
+    company_lower = listing.company.lower()
+    if filters.include_companies and not any(c.lower() in company_lower for c in filters.include_companies):
+        return False, "company_not_in_allowlist"
+    if any(c.lower() in company_lower for c in filters.exclude_companies):
+        return False, "company_excluded"
+
+    title = listing.title
+    for bad in filters.exclude_title_keywords:
+        if _contains_keyword(title, bad):
+            return False, f"excluded_title_keyword={bad}"
+
+    if skip_description_checks:
+        return True, None
+
     if filters.work_modes and listing.work_mode not in filters.work_modes:
         return False, f"work_mode={listing.work_mode}"
 
@@ -118,17 +135,6 @@ def matches_filters(
         and listing.years_required > filters.max_years_experience
     ):
         return False, f"years_required={listing.years_required}"
-
-    company_lower = listing.company.lower()
-    if filters.include_companies and not any(c.lower() in company_lower for c in filters.include_companies):
-        return False, "company_not_in_allowlist"
-    if any(c.lower() in company_lower for c in filters.exclude_companies):
-        return False, "company_excluded"
-
-    title = listing.title
-    for bad in filters.exclude_title_keywords:
-        if _contains_keyword(title, bad):
-            return False, f"excluded_title_keyword={bad}"
 
     combined = f"{listing.title}\n{listing.company}\n{listing.location}\n{listing.description}"
     for bad in filters.exclude_keywords:
@@ -153,6 +159,8 @@ def filter_listings(
     filters: FilterConfig,
     *,
     include_unknown_age_override: bool | None = None,
+    skip_description_checks: bool = False,
+    reclassify: bool = True,
 ) -> list[JobListing]:
     """Filter, deduplicate by job_id, and rank listings by recency and match score."""
     deduped: dict[str, JobListing] = {}
@@ -161,6 +169,8 @@ def filter_listings(
             item,
             filters,
             include_unknown_age_override=include_unknown_age_override,
+            skip_description_checks=skip_description_checks,
+            reclassify=reclassify,
         )
         if not ok:
             continue

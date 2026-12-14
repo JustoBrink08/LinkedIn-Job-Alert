@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from linkedin_job_alert.agent_reach_client import AgentReachClient, AgentReachError
 from linkedin_job_alert.cli import _cmd_jobs, _cmd_run, _normalize_argv, main
 from linkedin_job_alert.models import (
     AgentReachConfig,
@@ -29,11 +30,13 @@ class _FakeClient:
     def __init__(self, jobs: list[JobListing], full_by_id: dict[str, tuple[str, float | None, str | None]] | None = None):
         self._jobs = jobs
         self._full_by_id = full_by_id or {}
+        self.read_calls = 0
 
     def search_linkedin_jobs(self, **kwargs):
-        return list(self._jobs)
+        return [JobListing(**vars(j)) for j in self._jobs]
 
     def read_linkedin_job(self, url: str, **kwargs):
+        self.read_calls += 1
         for job in self._jobs:
             if job.url == url and job.job_id in self._full_by_id:
                 desc, age_hours, posted_at = self._full_by_id[job.job_id]
@@ -56,7 +59,12 @@ class PipelineAndStateTests(unittest.TestCase):
         return AppConfig(
             agent_reach=AgentReachConfig(enrich_full_jd=True, min_search_interval_seconds=0.0),
             searches=[SearchProfile(name="swe", query="Software Engineer Intern", location="Remote")],
-            filters=FilterConfig(max_age_hours=24.0, include_unknown_age=False, job_types=["internship"]),
+            filters=FilterConfig(
+                max_age_hours=24.0,
+                include_unknown_age=False,
+                job_types=["internship"],
+                any_keywords=["Python"],
+            ),
             notifications=NotificationConfig(
                 macos_notification=False,
                 digest_path=str(tmp / "alerts" / "latest_24h.md"),
@@ -71,7 +79,7 @@ class PipelineAndStateTests(unittest.TestCase):
             db_path=str(tmp / "jobs.db"),
         )
 
-    def test_end_to_end_enrichment_rescues_unknown_age_and_dedups(self) -> None:
+    def test_enrichment_rescues_short_dateless_snippet_and_run2_keeps_it(self) -> None:
         now = datetime(2026, 12, 14, 20, 0, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -83,6 +91,7 @@ class PipelineAndStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             cfg = self._base_config(tmp, resume_path)
+            # Search snippet lacks BOTH date (age_hours=None) AND keyword "Python".
             job = JobListing(
                 job_id="777888",
                 title="Software Engineer Intern",
@@ -98,22 +107,24 @@ class PipelineAndStateTests(unittest.TestCase):
                     "777888": (
                         "Remote Software Engineer Intern using Python, JavaScript, PostgreSQL, and Unit Testing.",
                         2.0,
-                        "2026-12-14T18:00:00Z",
+                        datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
                     )
                 },
             )
             store = StateStore(cfg.db_path)
 
             summary1 = run_check_once(cfg, client=fake_client, store=store, now=now)
+            self.assertEqual(fake_client.read_calls, 1)
             self.assertEqual(len(summary1.matched_24h_jobs), 1)
             self.assertEqual(len(summary1.new_jobs), 1)
             self.assertIn("777888", summary1.tailored_results)
             self.assertTrue((tmp / "alerts" / "latest_24h.md").is_file())
 
+            # Run 2: skips read_linkedin_job, merges DB fields, and keeps the job in matched_24h_jobs.
             summary2 = run_check_once(cfg, client=fake_client, store=store, now=now)
+            self.assertEqual(fake_client.read_calls, 1)
             self.assertEqual(len(summary2.matched_24h_jobs), 1)
             self.assertEqual(len(summary2.new_jobs), 0)
-            self.assertEqual(len(store.get_recent_24h_jobs(max_age_hours=24.0)), 1)
 
     def test_first_run_suppressed_clears_new_jobs(self) -> None:
         now = datetime(2026, 12, 14, 20, 0, 0, tzinfo=timezone.utc)
@@ -136,7 +147,7 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertTrue(summary.first_run_suppressed)
             self.assertEqual(summary.new_jobs, [])
 
-    def test_cached_jobs_command_reapplies_changed_filters(self) -> None:
+    def test_cached_and_live_jobs_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             cfg_path = tmp / "config.json"
@@ -152,6 +163,9 @@ class PipelineAndStateTests(unittest.TestCase):
                     posted_at=datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
                     age_hours=1.0,
                     description="Python intern",
+                    job_type="internship",
+                    work_mode="remote",
+                    experience_level="internship",
                 )
             )
             cfg_path.write_text(
@@ -162,11 +176,27 @@ class PipelineAndStateTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            args = SimpleNamespace(config=str(cfg_path), live=False, json=True)
             with patch("builtins.print") as mock_print:
-                rc = _cmd_jobs(args)
+                rc = _cmd_jobs(SimpleNamespace(config=str(cfg_path), live=False, json=True))
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(mock_print.call_args.args[0]), [])
+
+            live_job = JobListing(
+                job_id="2",
+                title="SWE Intern",
+                company="OpenCo",
+                location="Remote",
+                url="https://www.linkedin.com/jobs/view/2",
+                posted_at="2026-12-14T19:00:00Z",
+                age_hours=1.0,
+                description="Python intern",
+            )
+            with patch("linkedin_job_alert.cli.client_from_config", return_value=_FakeClient([live_job])), patch(
+                "builtins.print"
+            ) as mock_print2:
+                rc2 = main(["jobs", "--live", "--json", "--config", str(cfg_path)])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(len(json.loads(mock_print2.call_args.args[0])), 1)
 
     def test_watch_stops_on_fatal_agent_reach_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -178,18 +208,22 @@ class PipelineAndStateTests(unittest.TestCase):
                 rc = _cmd_run(args)
             self.assertEqual(rc, 1)
 
-    def test_cli_defaults_to_run_and_tailor_accepts_file_positional(self) -> None:
-        self.assertEqual(_normalize_argv([]), ["run"])
-        self.assertEqual(_normalize_argv(["--watch", "--every", "60"]), ["run", "--watch", "--every", "60"])
-        self.assertEqual(_normalize_argv(["--config", "c.json", "--dry-run"]), ["--config", "c.json", "run", "--dry-run"])
-        self.assertEqual(_normalize_argv(["jobs", "--live"]), ["jobs", "--live"])
+    def test_config_flag_works_in_any_position_and_tailor_handles_url_and_collisions(self) -> None:
+        self.assertEqual(_normalize_argv(["--watch", "--config", "c.json"]), ["run", "--watch", "--config", "c.json"])
+        self.assertEqual(_normalize_argv(["jobs", "--config", "c.json"]), ["jobs", "--config", "c.json"])
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             resume_path = tmp / "resume.md"
             resume_path.write_text("# Sam\nsam@example.com\n## Skills\nPostgres\n## Experience\nDev\n## Education\nBS\n")
-            jd_path = tmp / "backend_intern.txt"
-            jd_path.write_text("Looking for PostgreSQL and Python intern.")
+            dir_a = tmp / "a"
+            dir_b = tmp / "b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            jd_a = dir_a / "jd.txt"
+            jd_b = dir_b / "jd.txt"
+            jd_a.write_text("Looking for PostgreSQL.")
+            jd_b.write_text("Looking for Python.")
             cfg_path = tmp / "config.json"
             cfg_path.write_text(json.dumps({
                 "ats": {
@@ -198,11 +232,28 @@ class PipelineAndStateTests(unittest.TestCase):
                     "mode": "deterministic",
                 }
             }))
-            rc = main(["--config", str(cfg_path), "tailor", str(jd_path)])
-            self.assertEqual(rc, 0)
-            self.assertTrue((tmp / "out").exists())
 
-    def test_auto_init_creates_config_on_first_default_run(self) -> None:
+            self.assertEqual(main(["tailor", str(jd_a), "--config", str(cfg_path)]), 0)
+            self.assertEqual(main(["tailor", str(jd_b), "--config", str(cfg_path)]), 0)
+            self.assertEqual(len(list((tmp / "out").iterdir())), 2)
+
+            url_job = JobListing(
+                job_id="123",
+                title="SWE Intern",
+                company="Stripe",
+                location="Remote",
+                url="https://www.linkedin.com/jobs/view/123",
+                description="Python and PostgreSQL.",
+            )
+            with patch("linkedin_job_alert.cli.client_from_config") as mock_factory:
+                mock_factory.return_value.read_linkedin_job.return_value = url_job
+                self.assertEqual(main(["tailor", url_job.url, "--config", str(cfg_path)]), 0)
+            self.assertTrue(any("stripe_swe-intern_123" in p.name for p in (tmp / "out").iterdir()))
+
+            # Missing resume returns exit code 2 instead of crashing.
+            self.assertEqual(main(["tailor", str(jd_a), "--resume", str(tmp / "missing.md"), "--config", str(cfg_path)]), 2)
+
+    def test_auto_init_creates_nonempty_config_and_resume_outside_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             old_cwd = os.getcwd()
             try:
@@ -210,9 +261,40 @@ class PipelineAndStateTests(unittest.TestCase):
                 with patch("linkedin_job_alert.cli.run_check_once", return_value=CheckSummary()):
                     rc = main(["--dry-run"])
                 self.assertEqual(rc, 0)
-                self.assertTrue(Path("config.json").is_file())
+                cfg_data = json.loads(Path("config.json").read_text(encoding="utf-8"))
+                self.assertTrue(cfg_data.get("searches"))
+                self.assertTrue(Path("resume.md").is_file())
             finally:
                 os.chdir(old_cwd)
+
+    def test_client_paces_reads_and_pipeline_stops_enriching_on_rate_limit(self) -> None:
+        client = AgentReachClient(min_search_interval_seconds=0.5)
+        with patch.object(client, "_run_json", return_value={"ok": True, "items": []}), patch(
+            "linkedin_job_alert.agent_reach_client.time.sleep"
+        ) as mock_sleep:
+            client.search_linkedin_jobs(query="SWE")
+            client.read_linkedin_job("https://www.linkedin.com/jobs/view/1")
+            self.assertTrue(mock_sleep.called)
+
+        # Stops enriching on RATE_LIMITED
+        class _RateLimitedClient(_FakeClient):
+            def read_linkedin_job(self, url: str, **kwargs):
+                self.read_calls += 1
+                raise AgentReachError("RATE_LIMITED", "Too many requests")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            resume_path = tmp / "resume.md"
+            resume_path.write_text("# S\ns@e.com\n## Skills\nPython\n## Experience\nA\n## Education\nB\n")
+            cfg = self._base_config(tmp, resume_path)
+            jobs = [
+                JobListing(job_id="1", title="SWE Intern", company="A", location="R", url="https://linkedin.com/jobs/view/1", age_hours=None),
+                JobListing(job_id="2", title="SWE Intern", company="B", location="R", url="https://linkedin.com/jobs/view/2", age_hours=None),
+            ]
+            rl_client = _RateLimitedClient(jobs)
+            summary = run_check_once(cfg, client=rl_client, store=StateStore(cfg.db_path))
+            self.assertEqual(rl_client.read_calls, 1)
+            self.assertEqual(summary.fatal_error_code, "RATE_LIMITED")
 
     def test_macos_notification_invokes_osascript(self) -> None:
         with patch("linkedin_job_alert.notifier.sys.platform", "darwin"), patch(

@@ -130,7 +130,14 @@ class AgentReachClient:
         self.binary = binary
         self.min_search_interval_seconds = max(0.0, float(min_search_interval_seconds))
         self.timeout_seconds = int(timeout_seconds)
-        self._last_search_ts: float | None = None
+        self._last_request_ts: float | None = None
+
+    def _pace(self, interval_seconds: float) -> None:
+        if self._last_request_ts is not None and interval_seconds > 0:
+            remaining = interval_seconds - (time.monotonic() - self._last_request_ts)
+            if remaining > 0:
+                time.sleep(remaining)
+        self._last_request_ts = time.monotonic()
 
     def resolve_binary(self) -> str:
         found = shutil.which(self.binary)
@@ -192,11 +199,7 @@ class AgentReachClient:
         now: datetime | None = None,
     ) -> list[JobListing]:
         """Search LinkedIn jobs via `agent-reach linkedin jobs`."""
-        if self._last_search_ts is not None and self.min_search_interval_seconds > 0:
-            elapsed = time.monotonic() - self._last_search_ts
-            remaining = self.min_search_interval_seconds - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
+        self._pace(self.min_search_interval_seconds)
 
         args = ["linkedin", "jobs", query, "--limit", str(limit)]
         if location:
@@ -204,7 +207,6 @@ class AgentReachClient:
         if backend and backend != "auto":
             args.extend(["--backend", backend])
 
-        self._last_search_ts = time.monotonic()
         payload = self._run_json(args)
         used_backend = str(payload.get("backend") or backend or "public-web")
         items = payload.get("items") or []
@@ -227,6 +229,7 @@ class AgentReachClient:
         now: datetime | None = None,
     ) -> JobListing | None:
         """Fetch full job details via `agent-reach linkedin read <url>`."""
+        self._pace(min(self.min_search_interval_seconds, 2.0))
         args = ["linkedin", "read", url]
         if backend and backend != "auto":
             args.extend(["--backend", backend])

@@ -30,43 +30,47 @@ class CheckSummary:
     fatal_error_code: str | None = None
 
 
+def _merge_job_fields(job: JobListing, richer: JobListing) -> JobListing:
+    if len(richer.description) > len(job.description):
+        job.description = richer.description
+    if job.age_hours is None and richer.age_hours is not None:
+        job.posted_at = richer.posted_at
+        job.posted_age_text = richer.posted_age_text
+        job.age_hours = richer.age_hours
+    if job.company == "Unknown Company" and richer.company != "Unknown Company":
+        job.company = richer.company
+    if job.location == "Unspecified" and richer.location != "Unspecified":
+        job.location = richer.location
+    return job
+
+
 def _enrich_listing(
     job: JobListing,
     client: AgentReachClient,
     *,
     now: datetime | None = None,
-) -> JobListing:
-    """Fetch full JD via `agent-reach linkedin read` when available."""
+) -> tuple[JobListing, str | None, str | None]:
+    """Fetch full JD via `agent-reach linkedin read`. Returns (job, error_msg, fatal_code)."""
     if not job.url:
-        return job
+        return job, None, None
     try:
         full = client.read_linkedin_job(job.url, backend=job.backend, now=now)
-    except AgentReachError:
-        return job
-    if full is None:
-        return job
-
-    if len(full.description) > len(job.description):
-        job.description = full.description
-    if job.age_hours is None and full.age_hours is not None:
-        job.posted_at = full.posted_at
-        job.posted_age_text = full.posted_age_text
-        job.age_hours = full.age_hours
-    if job.company == "Unknown Company" and full.company != "Unknown Company":
-        job.company = full.company
-    if job.location == "Unspecified" and full.location != "Unspecified":
-        job.location = full.location
-    return job
+    except AgentReachError as exc:
+        fatal = exc.code if exc.code in STOP_ERROR_CODES else None
+        return job, f"read {job.job_id}: {exc}", fatal
+    if full is not None:
+        _merge_job_fields(job, full)
+    return job, None, None
 
 
 def fetch_matching_24h_jobs(
     config: AppConfig,
     client: AgentReachClient,
     *,
-    skip_enrich_ids: set[str] | None = None,
+    cached_jobs_by_id: dict[str, JobListing] | None = None,
     now: datetime | None = None,
 ) -> tuple[int, list[JobListing], list[str], str | None]:
-    """Query all configured searches, optionally enrich JDs, and apply <=24h + user filters."""
+    """Query configured searches, enrich new JDs, and apply <=24h + user filters."""
     raw_jobs: list[JobListing] = []
     errors: list[str] = []
     fatal_code: str | None = None
@@ -89,21 +93,31 @@ def fetch_matching_24h_jobs(
                 break
 
     should_enrich = config.agent_reach.enrich_full_jd
-    # Allow unknown-age snippets through pass 1 so _enrich_listing can recover their posting time.
+    # Pass 1 keeps unknown-age and unverified-description snippets so Pass 2 can enrich them.
     candidates = filter_listings(
         raw_jobs,
         config.filters,
         include_unknown_age_override=True if should_enrich else None,
+        skip_description_checks=should_enrich,
     )
 
     if not should_enrich:
         return len(raw_jobs), candidates, errors, fatal_code
 
-    skip_enrich_ids = skip_enrich_ids or set()
+    cached_jobs_by_id = cached_jobs_by_id or {}
     final: list[JobListing] = []
+    enrich_stopped = fatal_code is not None
     for job in candidates:
-        if job.job_id not in skip_enrich_ids:
-            job = _enrich_listing(job, client, now=now)
+        cached = cached_jobs_by_id.get(job.job_id)
+        if cached is not None:
+            _merge_job_fields(job, cached)
+        elif not enrich_stopped:
+            job, err_msg, err_code = _enrich_listing(job, client, now=now)
+            if err_msg:
+                errors.append(err_msg)
+            if err_code:
+                fatal_code = err_code
+                enrich_stopped = True
         ok, _ = matches_filters(job, config.filters)
         if ok:
             final.append(job)
@@ -124,16 +138,12 @@ def run_check_once(
     client = client or client_from_config(config)
     store = store or StateStore(config.db_path)
     had_prior_jobs = store.has_any_jobs()
-
-    already_notified_ids = {
-        row.job_id for row in store.get_recent_24h_jobs(max_age_hours=config.filters.max_age_hours * 7)
-        if store.is_notified(row.job_id)
-    }
+    notified_map = store.get_notified_jobs_map()
 
     fetched_count, matched_jobs, errors, fatal_code = fetch_matching_24h_jobs(
         config,
         client,
-        skip_enrich_ids=already_notified_ids,
+        cached_jobs_by_id=notified_map,
         now=now,
     )
     summary = CheckSummary(
@@ -148,10 +158,12 @@ def run_check_once(
         resume_path = Path(config.ats.base_resume_path)
         if resume_path.is_file():
             base_resume_text = read_resume_text(resume_path)
+        else:
+            summary.errors.append(f"Base resume not found at `{resume_path}`; skipped ATS tailoring.")
 
     unnotified_jobs: list[JobListing] = []
     for job in matched_jobs:
-        already_notified = store.is_notified(job.job_id)
+        already_notified = job.job_id in notified_map
         if not dry_run:
             store.upsert_job(job)
 

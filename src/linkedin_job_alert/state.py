@@ -160,6 +160,36 @@ class StateStore:
                 (now_iso, tailored_dir, job_id),
             )
 
+    def _row_to_listing(self, row: sqlite3.Row, *, now: datetime) -> JobListing:
+        age_hours = row["age_hours"]
+        if row["posted_at"]:
+            dt = datetime.fromisoformat(row["posted_at"].replace("Z", "+00:00"))
+            age_hours = round(max(0.0, (now - dt).total_seconds() / 3600.0), 2)
+        return JobListing(
+            job_id=row["job_id"],
+            title=row["title"],
+            company=row["company"],
+            location=row["location"],
+            url=row["url"],
+            posted_at=row["posted_at"],
+            posted_age_text=row["posted_age_text"],
+            age_hours=age_hours,
+            description=row["description"] or "",
+            backend=row["backend"] or "public-web",
+            search_profile=row["search_profile"] or "",
+            job_type=row["job_type"] or "unknown",
+            work_mode=row["work_mode"] or "unknown",
+            experience_level=row["experience_level"] or "unknown",
+            match_score=float(row["match_score"] or 0.0),
+        )
+
+    def get_notified_jobs_map(self) -> dict[str, JobListing]:
+        """Return all previously notified jobs keyed by job_id in one query."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM seen_jobs WHERE notified_at IS NOT NULL").fetchall()
+        return {row["job_id"]: self._row_to_listing(row, now=now) for row in rows}
+
     def get_recent_24h_jobs(self, *, max_age_hours: float = 24.0) -> list[JobListing]:
         """Return stored jobs posted (or first seen if posted_at missing) within window."""
         cutoff = (
@@ -180,35 +210,4 @@ class StateStore:
                 (cutoff, cutoff),
             ).fetchall()
 
-        listings: list[JobListing] = []
-        for row in rows:
-            age_hours = row["age_hours"]
-            if row["posted_at"]:
-                dt = datetime.fromisoformat(row["posted_at"].replace("Z", "+00:00"))
-                age_hours = round(max(0.0, (now - dt).total_seconds() / 3600.0), 2)
-            listings.append(
-                JobListing(
-                    job_id=row["job_id"],
-                    title=row["title"],
-                    company=row["company"],
-                    location=row["location"],
-                    url=row["url"],
-                    posted_at=row["posted_at"],
-                    posted_age_text=row["posted_age_text"],
-                    age_hours=age_hours,
-                    description=row["description"] or "",
-                    backend=row["backend"] or "public-web",
-                    search_profile=row["search_profile"] or "",
-                    job_type=row["job_type"] or "unknown",
-                    work_mode=row["work_mode"] or "unknown",
-                    experience_level=row["experience_level"] or "unknown",
-                    match_score=float(row["match_score"] or 0.0),
-                )
-            )
-        return listings
-
-    def get_stats(self) -> dict[str, int]:
-        with self._connect() as conn:
-            total = conn.execute("SELECT COUNT(*) FROM seen_jobs").fetchone()[0]
-            notified = conn.execute("SELECT COUNT(*) FROM seen_jobs WHERE notified_at IS NOT NULL").fetchone()[0]
-            return {"total_seen": total, "total_notified": notified}
+        return [self._row_to_listing(row, now=now) for row in rows]

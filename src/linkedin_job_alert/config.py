@@ -23,6 +23,40 @@ def _as_str_list(value: Any) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()]
 
 
+_FALLBACK_CONFIG = {
+    "searches": [{"name": "swe-intern", "query": "Software Engineer Intern", "location": "United States", "limit": 15, "backend": "auto"}],
+    "filters": {"max_age_hours": 24, "include_unknown_age": False, "job_types": ["internship"]},
+    "notifications": {"macos_notification": True, "digest_path": "alerts/latest_24h.md", "notify_on_first_run": True},
+    "ats": {"enabled": True, "base_resume_path": "resume.md", "output_dir": "tailored_resumes", "auto_tailor_new_jobs": True, "mode": "auto"},
+}
+
+_FALLBACK_RESUME = """# Your Name
+City, State | email@example.com | github.com/yourhandle
+
+## Summary
+Software Engineering student experienced in Python, TypeScript, and SQL.
+
+## Skills
+- **Languages:** Python, TypeScript, SQL
+- **Tools:** Git, Docker, REST APIs, PostgreSQL
+
+## Education
+B.S. in Computer Science
+
+## Experience
+### Software Engineering Intern — Company Name
+- Built backend APIs and automated unit tests.
+"""
+
+
+def _resolve_template(rel_path: str) -> Path | None:
+    for base in (Path.cwd(), Path(__file__).resolve().parents[2]):
+        candidate = base / rel_path
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def ensure_default_workspace(
     config_path: Path = Path("config.json"),
     resume_path: Path = Path("resume.md"),
@@ -31,16 +65,17 @@ def ensure_default_workspace(
     if config_path != Path("config.json") or config_path.exists():
         return
 
-    example_cfg = Path("config.example.json")
-    example_resume = Path("examples/resume.example.md")
-    raw = json.loads(example_cfg.read_text(encoding="utf-8")) if example_cfg.is_file() else {}
+    example_cfg = _resolve_template("config.example.json")
+    example_resume = _resolve_template("examples/resume.example.md")
+    raw = json.loads(example_cfg.read_text(encoding="utf-8")) if example_cfg else dict(_FALLBACK_CONFIG)
     if isinstance(raw, dict) and isinstance(raw.get("ats"), dict):
         raw["ats"]["base_resume_path"] = str(resume_path)
     config_path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
 
     created = [str(config_path)]
-    if not resume_path.exists() and example_resume.is_file():
-        resume_path.write_text(example_resume.read_text(encoding="utf-8"), encoding="utf-8")
+    if not resume_path.exists():
+        resume_text = example_resume.read_text(encoding="utf-8") if example_resume else _FALLBACK_RESUME
+        resume_path.write_text(resume_text, encoding="utf-8")
         created.append(str(resume_path))
     print(f"First-run setup created {', '.join(created)} (edit them to customize searches & resume).", file=sys.stderr)
 
