@@ -1,41 +1,47 @@
-# LinkedIn-Job-Alert
+<div align="center">
 
-A LinkedIn internship & job alert program powered by the **AgentReach** (`agent-reach`) skill in Antigravity. It fetches LinkedIn listings posted within the last **24 hours**, applies customizable user filters, sends desktop notifications for newly posted roles, and tailors your resume to match each job's buzzwords while strictly meeting **ATS (Applicant Tracking System)** standards.
+![LinkedIn Job Alert Banner](assets/banner.svg)
 
-## Features
+<br/>
 
-- **AgentReach Integration (`agent-reach`)**: Uses `agent-reach linkedin jobs` and `agent-reach linkedin read` (read-only), respects AgentReach rate-limit spacing (10s default between searches), and stops cleanly on `NEED_SETUP`, `NEED_LOGIN`, `RATE_LIMITED`, `PLATFORM_BLOCKED`, and `BUSY`.
-- **Strict 24-Hour Window**: Parses ISO-8601 timestamps, Unix timestamps, date-only strings, and relative posting times (`"3 hours ago"`, `"30m ago"`, `"1 day ago"`, etc.) to surface listings posted within the past 24 hours.
-- **Customizable Job Filters**:
-  - Multiple search profiles (`query`, `location`, `limit`, `backend`)
-  - Role / employment type (`internship`, `full_time`, `part_time`, `contract`)
-  - Work mode (`remote`, `hybrid`, `onsite`)
-  - Experience level (`internship`, `entry`, `mid`, `senior`) & `max_years_experience`
-  - `required_keywords`, `any_keywords`, `exclude_keywords`, `exclude_title_keywords`
-  - `include_companies` / `exclude_companies` & `min_match_score`
-- **Notifications**:
-  - Native macOS Notification Center alerts (`osascript`)
-  - Always writes a 24-hour Markdown digest to `alerts/latest_24h.md`
-- **ATS-Compliant Resume Tailoring**:
-  - Reads `.md` and `.txt` resumes
-  - Extracts and ranks job description buzzwords & acronyms
-  - Supports **Gemini LLM mode** (via `google-genai` when `GEMINI_API_KEY` is set) and a zero-dependency **deterministic mode**
-  - Enforces single-column ATS standards (no tables, images, or emojis; standard section headings; keyword match before/after score; keyword-stuffing & length checks)
-  - Never fabricates experience — unverified JD keywords are separated into a verification checklist in `ats_report.md`
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0A66C2?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![AgentReach](https://img.shields.io/badge/AgentReach-LinkedIn%20Channel-004182?style=for-the-badge)](https://github.com/Panniantong/Agent-Reach)
+[![Antigravity Skill](https://img.shields.io/badge/Antigravity-Workspace%20Skill-057642?style=for-the-badge)](.agents/skills/linkedin-job-alert/SKILL.md)
+[![ATS Compliant](https://img.shields.io/badge/ATS-Single--Column%20Audit-0A66C2?style=for-the-badge)](#ats-resume-tailoring)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-22%20Passing-057642?style=for-the-badge)](tests/)
+
+**Catch LinkedIn internships & jobs within 24 hours of posting, filter out the noise, get desktop alerts, and generate an ATS-ready tailored resume for every match.**
+
+</div>
+
+---
+
+## How It Works
+
+![LinkedIn Job Alert Pipeline](assets/workflow.svg)
+
+1. **Search via AgentReach (`agent-reach`):** Runs read-only `agent-reach linkedin jobs` across your configured search profiles with 10-second pacing between searches and automatic stop-on-block handling (`NEED_LOGIN`, `NEED_SETUP`, `RATE_LIMITED`, `PLATFORM_BLOCKED`, `BUSY`).
+2. **Enrich & Filter to 24 Hours:** If `enrich_full_jd` is enabled, listings whose search snippets lack timestamps are kept through pass 1, fetched in full via `agent-reach linkedin read`, and then strictly filtered by `max_age_hours` (default `24`) and your custom filters.
+3. **Deduplicate & Notify:** Tracks seen LinkedIn job IDs in SQLite (`data/jobs.db`) so you never get alerted twice, sends native macOS Notification Center banners (`osascript`), and writes a live 24-hour digest to `alerts/latest_24h.md`.
+4. **Tailor Your Resume for ATS:** Extracts and ranks buzzwords from each job description, aligns terminology without inventing experience, audits single-column ATS formatting, and saves `resume_ats.md`, `resume_ats.txt`, and `ats_report.md` under `tailored_resumes/`.
+
+---
 
 ## Quick Start
 
-### 1. Install (or run directly from `src/`)
+### 1. Install
+
+Requires **Python 3.11+** and [`agent-reach`](https://github.com/Panniantong/Agent-Reach). Zero third-party Python packages are required for core mode.
 
 ```bash
-# Editable install (recommended)
+# Editable install (exposes the `linkedin-job-alert` command)
 pip install -e .
 
-# Optional extra for Gemini LLM tailoring:
+# Optional: enable Gemini LLM resume rewriting (uses GEMINI_API_KEY or GOOGLE_API_KEY)
 pip install -e ".[gemini]"
 ```
 
-You can also run without installing via `PYTHONPATH=src python3 -m linkedin_job_alert ...`.
+> Prefer not to install? Prefix any command with `PYTHONPATH=src python3 -m linkedin_job_alert ...`.
 
 ### 2. Initialize Config & Sample Resume
 
@@ -43,62 +49,130 @@ You can also run without installing via `PYTHONPATH=src python3 -m linkedin_job_
 linkedin-job-alert init
 ```
 
-This creates `config.json` (from `config.example.json`) and `resume.md` (from `examples/resume.example.md`) and checks `agent-reach doctor --text`.
+This creates `config.json` (from [`config.example.json`](config.example.json)) and `resume.md` (from [`examples/resume.example.md`](examples/resume.example.md)), then runs `agent-reach doctor --text` to verify channel status.
 
-### 3. Configure AgentReach for LinkedIn (Recommended for Live 24h Results)
+### 3. Connect AgentReach to LinkedIn (Recommended for Live 24h Feeds)
 
-By default, `agent-reach` queries LinkedIn via `public-web` without requiring login, which works out of the box for indexed public listings. For live, up-to-the-minute LinkedIn search results:
+| Backend | Setup Needed | Best For |
+| :--- | :--- | :--- |
+| **`public-web`** *(default fallback)* | None | Quick testing with search-indexed public LinkedIn pages (may lag behind real-time postings) |
+| **`opencli`** *(recommended)* | `agent-reach add linkedin` + `agent-reach login linkedin` | Real-time LinkedIn job search and accurate `<= 24h` results via your own browser session |
+
+> **Read-Only Guarantee:** Following AgentReach's rules, this tool never auto-applies, messages recruiters, or touches your LinkedIn password/cookies.
+
+---
+
+## CLI Commands
+
+| Command | Description | Useful Flags |
+| :--- | :--- | :--- |
+| `linkedin-job-alert init` | Create starter `config.json` & `resume.md` and check `agent-reach` | `--resume PATH` |
+| `linkedin-job-alert check` | Fetch `<= 24h` matches, notify on unseen jobs, and tailor resumes | `--dry-run`, `--no-tailor`, `--include-unknown-age`, `--backend`, `--json` |
+| `linkedin-job-alert list-24h` | Show all matching jobs posted within 24 hours | `--refresh` *(live)*, `--include-unknown-age`, `--json` |
+| `linkedin-job-alert watch` | Poll continuously on an interval; stops cleanly on login/CAPTCHA block | `--interval SECONDS` |
+| `linkedin-job-alert tailor` | Tailor your resume for one LinkedIn URL or local job description file | `--url URL`, `--jd-file PATH`, `--title`, `--company`, `--resume`, `--mode` |
+| `linkedin-job-alert status` | Show SQLite stats, configured search profiles, and `agent-reach doctor` | — |
 
 ```bash
-agent-reach add linkedin
-agent-reach login linkedin
-```
-
-Then set `"backend": "opencli"` (or keep `"auto"`) in `config.json`.
-
-### 4. Customize `config.json`
-
-Edit `config.json` to define your searches, filters, notifications, and ATS settings:
-- `searches`: List of `{ "name", "query", "location", "limit", "backend" }`
-- `filters`: `max_age_hours` (default `24`), `job_types`, `work_modes`, `experience_levels`, `max_years_experience`, `required_keywords`, `any_keywords`, `exclude_keywords`, `exclude_title_keywords`, `include_companies`, `exclude_companies`
-- `ats.base_resume_path`: Path to your `.md` or `.txt` resume
-- `ats.mode`: `"auto"` (uses Gemini if `GEMINI_API_KEY` is set, otherwise deterministic), `"gemini"`, or `"deterministic"`
-
-## CLI Usage
-
-```bash
-# Run one check: fetch <=24h matching jobs, notify on new ones, and tailor resumes
-linkedin-job-alert check
-
-# Preview without writing DB, tailored files, or sending notifications
+# Check once for <=24h matches without saving state or notifying
 linkedin-job-alert check --dry-run
 
-# List all matching listings posted within 24 hours (live refresh or cached DB)
-linkedin-job-alert list-24h --refresh
-linkedin-job-alert list-24h --json
+# Refresh and print all matching listings from the past 24 hours as JSON
+linkedin-job-alert list-24h --refresh --json
 
-# Watch continuously (polls every 30 minutes by default; stops on login/CAPTCHA block)
+# Watch every 30 minutes (exits automatically if LinkedIn requires login or verification)
 linkedin-job-alert watch --interval 1800
 
-# Tailor your resume for one specific LinkedIn job URL or local JD file
+# Tailor your resume for a single LinkedIn posting
 linkedin-job-alert tailor --url "https://www.linkedin.com/jobs/view/4434151279" --resume resume.md
-linkedin-job-alert tailor --jd-file job.txt --title "SWE Intern" --company "Acme" --resume resume.md
-
-# Inspect AgentReach readiness & state stats
-linkedin-job-alert status
 ```
+
+---
+
+## Customizing Searches & Filters (`config.json`)
+
+Edit `searches` and `filters` in `config.json` to target exact roles:
+
+| Setting | What It Controls | Example |
+| :--- | :--- | :--- |
+| `searches` | List of `{ name, query, location, limit, backend }` queries | `"Software Engineer Intern"` in `"United States"` |
+| `max_age_hours` | Maximum job age in hours | `24` |
+| `include_unknown_age` | Keep listings whose timestamp cannot be parsed | `false` *(strict 24h)* |
+| `job_types` | Filter classified role types | `["internship"]`, `["full_time", "contract"]` |
+| `work_modes` | Filter work arrangement | `["remote", "hybrid"]` |
+| `experience_levels` | Filter seniority (`internship`, `entry`, `mid`, `senior`) | `["internship", "entry"]` |
+| `max_years_experience` | Reject listings requiring more than `N` years | `2` |
+| `required_keywords` | Every keyword must appear in the posting | `["Python"]` |
+| `any_keywords` | At least one keyword must match (also drives match %) | `["Python", "TypeScript", "SQL", "PyTorch"]` |
+| `exclude_title_keywords` | Exclude roles if these appear in the title | `["Senior", "Staff", "Manager"]` |
+| `exclude_keywords` | Exclude roles mentioning these terms anywhere | `["unpaid", "volunteer"]` |
+| `include_companies` / `exclude_companies` | Company allowlist / blocklist | `[]` |
+| `min_match_score` | Minimum `0–100` keyword match score to pass | `25.0` |
+
+<details>
+<summary><strong>How 24-Hour Recency &amp; Classification Work</strong></summary>
+
+- **Timestamp Precision:** Parses ISO-8601, Unix seconds/milliseconds, and English/Chinese relative phrases (`"2 hours ago"`, `"Reposted 4 hours ago"`, `"30m ago"`, `"1 day ago"`, `"5小时前"`). Relative header text takes precedence over date-only `YYYY-MM-DD` strings so afternoon US postings aren't prematurely aged out at midnight UTC.
+- **Role Classification:** `internship`, `contract`, and `part_time` are inferred from the job title and structured `raw` employment metadata (so a `"Senior Backend Engineer"` description mentioning *"mentor interns"* won't be misclassified as an internship). `years_required` uses the highest stated requirement in the description.
+- **Cache Consistency:** Running `list-24h` without `--refresh` re-applies your current `config.json` filters to cached 24h rows; running `list-24h --refresh` uses the same enrichment + filtering pipeline as `check`.
+
+</details>
+
+---
+
+## ATS Resume Tailoring
+
+Accepts clean **Markdown (`.md`)** or **plain-text (`.txt`)** resumes and runs two tailoring modes via `ats.mode`:
+
+- **`auto` *(default)*:** Uses **Gemini** (`google-genai` + `GEMINI_API_KEY` / `GOOGLE_API_KEY`) to tailor your `Summary`, `Skills`, and existing bullets without fabricating employers, dates, or skills; falls back to **deterministic** mode (noting any API error in `ats_report.md`).
+- **`deterministic`:** Zero-dependency offline mode that aligns synonyms (e.g., `Postgres` → `PostgreSQL`, `JS` → `JavaScript`, `OOP` → `Object-Oriented Design`, `CI CD` → `CI/CD`) and updates your `Summary` and `Skills` using verified terms only.
+- **`gemini`:** Requires Gemini tailoring and raises an explicit error if the API key is missing or the call fails.
+
+### ATS Standards Enforced
+
+Every tailored resume is checked by `audit_ats_compliance` before saving:
+- Single-column Markdown & plain text only — **flags Markdown/HTML tables, images, and emojis**
+- Verifies standard section headings (`Skills`, `Experience`, `Education`) and contact email
+- Flags excessive length (`> 1,100` words) and keyword stuffing (`> 6` repeats of a JD keyword)
+- Computes **before → after** JD keyword match % and separates unverified JD gaps into a `Missing JD Buzzwords (Verify Experience Before Adding)` checklist inside `ats_report.md`
+
+---
 
 ## Using in Antigravity
 
-This repository includes a project skill at [.agents/skills/linkedin-job-alert/SKILL.md](.agents/skills/linkedin-job-alert/SKILL.md) designed to work alongside Antigravity's `agent-reach` skill.
+- **Workspace Skill:** [`.agents/skills/linkedin-job-alert/SKILL.md`](.agents/skills/linkedin-job-alert/SKILL.md) teaches Antigravity to pair the `agent-reach` skill with this CLI.
+- **Scheduled Alerts:** Use Antigravity's `/automation` command to run `linkedin-job-alert check` on a recurring schedule (hourly or daily) instead of leaving `watch` running in a terminal.
 
-You can also use Antigravity's `/automation` command to schedule recurring `check` runs (for example, hourly or every morning) so Antigravity automatically fetches new 24h LinkedIn listings, notifies you, and generates ATS-tailored resumes under `tailored_resumes/`.
+---
 
-## Outputs
+## Generated Files & Project Layout
 
-- `data/jobs.db`: SQLite database tracking seen jobs and notification state (prevents duplicate alerts)
-- `alerts/latest_24h.md`: Markdown summary of all matching jobs posted within the last 24 hours
-- `tailored_resumes/<company>_<role>_<job_id>/`:
-  - `resume_ats.md`: ATS-compliant single-column Markdown resume
-  - `resume_ats.txt`: Plain-text ATS copy-paste version
-  - `ats_report.md`: Before/after match score, added buzzwords, unverified gaps, and ATS format audit
+```text
+├── .agents/skills/linkedin-job-alert/SKILL.md  # Antigravity workspace skill
+├── assets/                                     # LinkedIn-themed README SVG graphics
+├── examples/resume.example.md                  # ATS-compliant sample resume
+├── config.example.json                         # Starter configuration template
+├── src/linkedin_job_alert/
+│   ├── agent_reach_client.py                   # AgentReach CLI wrapper & normalizer
+│   ├── recency.py                              # <= 24h timestamp & relative-time parser
+│   ├── filters.py                              # Role classification, filters & scoring
+│   ├── state.py                                # SQLite seen-jobs deduplication
+│   ├── notifier.py                             # macOS Notification Center & Markdown digest
+│   ├── ats_tailor.py                           # Buzzword matcher, Gemini/offline tailor & ATS audit
+│   ├── pipeline.py                             # Search -> enrich -> filter -> notify -> tailor
+│   └── cli.py                                  # CLI entrypoints
+└── tests/                                      # 22 unit tests (stdlib unittest)
+```
+
+Runtime outputs (git-ignored):
+- `data/jobs.db` — SQLite store of seen LinkedIn postings and notification timestamps
+- `alerts/latest_24h.md` — Markdown digest of all matching roles posted in the last 24 hours
+- `tailored_resumes/<company>_<role>_<job_id>/` — `resume_ats.md`, `resume_ats.txt`, and `ats_report.md`
+
+---
+
+## Running Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```

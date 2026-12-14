@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="LinkedIn Job Alert Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#004182"/>
+      <stop offset="55%" stop-color="#0A66C2"/>
+      <stop offset="100%" stop-color="#0073B1"/>
+    </linearGradient>
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="320" rx="18" fill="url(#bgGrad)"/>
+  <rect width="1200" height="320" rx="18" fill="url(#grid)"/>
+
+  <!-- Decorative subtle circles -->
+  <circle cx="1090" cy="60" r="140" fill="#70B5F9" fill-opacity="0.12"/>
+  <circle cx="1140" cy="280" r="110" fill="#057642" fill-opacity="0.18"/>
+
+  <!-- LinkedIn-style "in" monogram tile -->
+  <rect x="64" y="66" width="84" height="84" rx="16" fill="#FFFFFF"/>
+  <text x="106" y="129" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" fill="#0A66C2">in</text>
+
+  <!-- Live 24h status pill -->
+  <rect x="172" y="68" width="186" height="28" rx="14" fill="#057642"/>
+  <circle cx="190" cy="82" r="5" fill="#7FC15E"/>
+  <text x="204" y="87" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700" letter-spacing="0.6" fill="#FFFFFF">24H LIVE MONITOR</text>
+
+  <!-- Title & Subtitle -->
+  <text x="172" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="44" font-weight="800" fill="#FFFFFF">LinkedIn Job Alert</text>
+  <text x="64" y="194" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" fill="#E8F3FF">
+    24-hour internship &amp; job alerts powered by AgentReach in Antigravity,
+  </text>
+  <text x="64" y="220" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" fill="#E8F3FF">
+    with custom filters and ATS-compliant resume buzzword tailoring.
+  </text>
+
+  <!-- Bottom feature pills -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">
+    <rect x="64" y="248" width="142" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
+    <text x="135" y="269" text-anchor="middle">AgentReach CLI</text>
+
+    <rect x="218" y="248" width="148" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
+    <text x="292" y="269" text-anchor="middle">&lt;= 24h Filtering</text>
+
+    <rect x="378" y="248" width="150" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
+    <text x="453" y="269" text-anchor="middle">macOS Alerts</text>
+
+    <rect x="540" y="248" width="168" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
+    <text x="624" y="269" text-anchor="middle">ATS Resume Tailor</text>
+  </g>
+
+  <!-- Right-side mock LinkedIn alert card -->
+  <rect x="780" y="48" width="364" height="224" rx="14" fill="url(#cardGrad)" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.5"/>
+  <rect x="802" y="70" width="40" height="40" rx="8" fill="#FFFFFF"/>
+  <text x="822" y="98" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="800" fill="#0A66C2">in</text>
+  <text x="854" y="87" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Software Engineer Intern</text>
+  <text x="854" y="107" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" fill="#CFE6FF">Acme AI · San Francisco, CA (Hybrid)</text>
+
+  <rect x="802" y="126" width="96" height="24" rx="12" fill="#057642"/>
+  <text x="850" y="142" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">Posted 2h ago</text>
+  <rect x="908" y="126" width="112" height="24" rx="12" fill="#FFFFFF" fill-opacity="0.2"/>
+  <text x="964" y="142" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">ATS: 62% -&gt; 91%</text>
+
+  <line x1="802" y1="166" x2="1122" y2="166" stroke="#FFFFFF" stroke-opacity="0.2"/>
+  <text x="802" y="189" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#E8F3FF">+ Python, PostgreSQL, REST APIs, CI/CD</text>
+  <text x="802" y="211" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#E8F3FF">✓ Audit: PASSED (100/100 single-column)</text>
+  <rect x="802" y="226" width="320" height="28" rx="6" fill="#FFFFFF"/>
+  <text x="962" y="245" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#0A66C2">tailored_resumes/acme-ai_.../resume_ats.md</text>
+</svg>
