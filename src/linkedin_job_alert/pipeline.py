@@ -6,12 +6,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .agent_reach_client import AgentReachClient, AgentReachError
+from .agent_reach_client import AgentReachClient, AgentReachError, client_from_config
 from .ats_tailor import read_resume_text, tailor_resume
 from .filters import filter_listings, matches_filters
 from .models import AppConfig, AtsTailorResult, JobListing
 from .notifier import dispatch_notifications
 from .state import StateStore
+
+STOP_ERROR_CODES = frozenset({"NEED_LOGIN", "NEED_SETUP", "RATE_LIMITED", "PLATFORM_BLOCKED", "BUSY", "NOT_INSTALLED"})
 
 
 @dataclass
@@ -21,40 +23,11 @@ class CheckSummary:
     fetched_count: int = 0
     matched_24h_jobs: list[JobListing] = field(default_factory=list)
     new_jobs: list[JobListing] = field(default_factory=list)
+    first_run_suppressed: bool = False
     tailored_results: dict[str, AtsTailorResult] = field(default_factory=dict)
     notification_results: dict[str, bool | str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
-
-
-def fetch_matching_24h_jobs(
-    config: AppConfig,
-    client: AgentReachClient,
-    *,
-    now: datetime | None = None,
-) -> tuple[int, list[JobListing], list[str]]:
-    """Query all configured search profiles via AgentReach and filter to <= max_age_hours."""
-    raw_jobs: list[JobListing] = []
-    errors: list[str] = []
-
-    for profile in config.searches:
-        try:
-            items = client.search_linkedin_jobs(
-                query=profile.query,
-                location=profile.location,
-                limit=profile.limit,
-                backend=profile.backend,
-                search_profile=profile.name,
-                now=now,
-            )
-            raw_jobs.extend(items)
-        except AgentReachError as exc:
-            errors.append(f"{profile.name}: {exc}")
-            # Stop immediately on rate-limit, auth, busy, or platform block per AgentReach rules.
-            if exc.code in {"NEED_LOGIN", "NEED_SETUP", "RATE_LIMITED", "PLATFORM_BLOCKED", "BUSY"}:
-                break
-
-    matched = filter_listings(raw_jobs, config.filters)
-    return len(raw_jobs), matched, errors
+    fatal_error_code: str | None = None
 
 
 def _enrich_listing(
@@ -86,6 +59,58 @@ def _enrich_listing(
     return job
 
 
+def fetch_matching_24h_jobs(
+    config: AppConfig,
+    client: AgentReachClient,
+    *,
+    skip_enrich_ids: set[str] | None = None,
+    now: datetime | None = None,
+) -> tuple[int, list[JobListing], list[str], str | None]:
+    """Query all configured searches, optionally enrich JDs, and apply <=24h + user filters."""
+    raw_jobs: list[JobListing] = []
+    errors: list[str] = []
+    fatal_code: str | None = None
+
+    for profile in config.searches:
+        try:
+            items = client.search_linkedin_jobs(
+                query=profile.query,
+                location=profile.location,
+                limit=profile.limit,
+                backend=profile.backend,
+                search_profile=profile.name,
+                now=now,
+            )
+            raw_jobs.extend(items)
+        except AgentReachError as exc:
+            errors.append(f"{profile.name}: {exc}")
+            if exc.code in STOP_ERROR_CODES:
+                fatal_code = exc.code
+                break
+
+    should_enrich = config.agent_reach.enrich_full_jd
+    # Allow unknown-age snippets through pass 1 so _enrich_listing can recover their posting time.
+    candidates = filter_listings(
+        raw_jobs,
+        config.filters,
+        include_unknown_age_override=True if should_enrich else None,
+    )
+
+    if not should_enrich:
+        return len(raw_jobs), candidates, errors, fatal_code
+
+    skip_enrich_ids = skip_enrich_ids or set()
+    final: list[JobListing] = []
+    for job in candidates:
+        if job.job_id not in skip_enrich_ids:
+            job = _enrich_listing(job, client, now=now)
+        ok, _ = matches_filters(job, config.filters)
+        if ok:
+            final.append(job)
+
+    return len(raw_jobs), final, errors, fatal_code
+
+
 def run_check_once(
     config: AppConfig,
     *,
@@ -95,17 +120,28 @@ def run_check_once(
     tailor_resumes: bool = True,
     now: datetime | None = None,
 ) -> CheckSummary:
-    """Run one complete check: search -> 24h filter -> enrich -> notify -> ATS tailor."""
-    client = client or AgentReachClient(
-        binary=config.agent_reach.binary,
-        min_search_interval_seconds=config.agent_reach.min_search_interval_seconds,
-        timeout_seconds=config.agent_reach.timeout_seconds,
-    )
+    """Run one complete check: search -> enrich -> 24h filter -> notify -> ATS tailor."""
+    client = client or client_from_config(config)
     store = store or StateStore(config.db_path)
     had_prior_jobs = store.has_any_jobs()
 
-    fetched_count, candidate_jobs, errors = fetch_matching_24h_jobs(config, client, now=now)
-    summary = CheckSummary(fetched_count=fetched_count, errors=errors)
+    already_notified_ids = {
+        row.job_id for row in store.get_recent_24h_jobs(max_age_hours=config.filters.max_age_hours * 7)
+        if store.is_notified(row.job_id)
+    }
+
+    fetched_count, matched_jobs, errors, fatal_code = fetch_matching_24h_jobs(
+        config,
+        client,
+        skip_enrich_ids=already_notified_ids,
+        now=now,
+    )
+    summary = CheckSummary(
+        fetched_count=fetched_count,
+        matched_24h_jobs=matched_jobs,
+        errors=errors,
+        fatal_error_code=fatal_code,
+    )
 
     base_resume_text: str | None = None
     if tailor_resumes and config.ats.enabled and config.ats.auto_tailor_new_jobs:
@@ -113,21 +149,14 @@ def run_check_once(
         if resume_path.is_file():
             base_resume_text = read_resume_text(resume_path)
 
-    final_24h_jobs: list[JobListing] = []
-    for job in candidate_jobs:
+    unnotified_jobs: list[JobListing] = []
+    for job in matched_jobs:
         already_notified = store.is_notified(job.job_id)
-        if not already_notified and config.agent_reach.enrich_full_jd:
-            job = _enrich_listing(job, client, now=now)
-            ok, _ = matches_filters(job, config.filters)
-            if not ok:
-                continue
-
-        final_24h_jobs.append(job)
         if not dry_run:
             store.upsert_job(job)
 
         if not already_notified:
-            summary.new_jobs.append(job)
+            unnotified_jobs.append(job)
             tailored_dir: str | None = None
             if base_resume_text is not None:
                 tailor_res = tailor_resume(
@@ -141,21 +170,16 @@ def run_check_once(
             if not dry_run:
                 store.mark_notified(job.job_id, tailored_dir=tailored_dir)
 
-    summary.matched_24h_jobs = final_24h_jobs
+    should_notify = bool(unnotified_jobs) and (had_prior_jobs or config.notifications.notify_on_first_run)
+    summary.new_jobs = unnotified_jobs if should_notify else []
+    summary.first_run_suppressed = bool(unnotified_jobs) and not should_notify
 
-    should_notify = bool(summary.new_jobs) and (had_prior_jobs or config.notifications.notify_on_first_run)
     if not dry_run:
         summary.notification_results = dispatch_notifications(
-            new_jobs=summary.new_jobs if should_notify else [],
-            all_24h_jobs=final_24h_jobs,
+            new_jobs=summary.new_jobs,
+            all_24h_jobs=matched_jobs,
             config=config.notifications,
             tailored_map=summary.tailored_results,
-        )
-        store.record_run(
-            fetched_count=fetched_count,
-            matched_count=len(final_24h_jobs),
-            new_count=len(summary.new_jobs),
-            notes="; ".join(errors),
         )
 
     return summary

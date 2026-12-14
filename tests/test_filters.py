@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from linkedin_job_alert.filters import filter_listings
+from linkedin_job_alert.filters import classify_listing, filter_listings
 from linkedin_job_alert.models import FilterConfig, JobListing
 
 
@@ -47,6 +47,29 @@ class FilterTests(unittest.TestCase):
         self.assertEqual(matched[0].job_type, "internship")
         self.assertEqual(matched[0].work_mode, "remote")
         self.assertIn("Python", matched[0].matched_keywords)
+
+    def test_senior_mentor_interns_not_classified_as_internship(self) -> None:
+        job = self._make_job(
+            "10",
+            "Senior Backend Engineer",
+            "GoodCo",
+            "Full-time role where you will mentor interns and lead the internship program.",
+        )
+        classify_listing(job)
+        self.assertEqual(job.job_type, "full_time")
+        self.assertEqual(job.experience_level, "senior")
+
+    def test_max_years_uses_highest_stated_requirement(self) -> None:
+        cfg = FilterConfig(max_age_hours=24.0, max_years_experience=2)
+        job = self._make_job(
+            "11",
+            "Software Engineer",
+            "GoodCo",
+            "Requires 5+ years of software experience and 1 year of Python experience.",
+        )
+        matched = filter_listings([job], cfg)
+        self.assertEqual(matched, [])
+        self.assertEqual(job.years_required, 5)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from .models import JobListing
+from .models import AppConfig, JobListing
 from .recency import extract_recency
 
 _JOB_ID_RE = re.compile(r"/jobs/view/(?:[^/?#]+-)?(\d+)")
@@ -236,3 +236,12 @@ class AgentReachClient:
         if not items or not isinstance(items[0], dict):
             return None
         return normalize_item(items[0], backend=used_backend, now=now)
+
+
+def client_from_config(cfg: AppConfig) -> AgentReachClient:
+    """Construct an AgentReachClient from top-level AppConfig."""
+    return AgentReachClient(
+        binary=cfg.agent_reach.binary,
+        min_search_interval_seconds=cfg.agent_reach.min_search_interval_seconds,
+        timeout_seconds=cfg.agent_reach.timeout_seconds,
+    )

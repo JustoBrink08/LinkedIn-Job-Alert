@@ -4,36 +4,27 @@ from __future__ import annotations
 
 import os
 import re
-import zipfile
 from collections import Counter
 from pathlib import Path
-from xml.etree import ElementTree
 
 from .models import AtsAuditResult, AtsConfig, AtsTailorResult, JobListing
 
-# Curated technical and professional buzzwords recognized across SWE/Data/ML/Product JDs.
 _KNOWN_BUZZWORDS: tuple[str, ...] = (
-    # Languages
     "Python", "TypeScript", "JavaScript", "Java", "Go", "Golang", "C++", "C#", "Rust",
     "SQL", "Scala", "Kotlin", "Swift", "Ruby", "PHP", "Bash", "HTML", "CSS", "R",
-    # Web & Frameworks
     "React", "Redux", "Next.js", "Vue", "Angular", "Node.js", "Express", "FastAPI",
     "Django", "Flask", "Spring Boot", "GraphQL", "REST APIs", "RESTful APIs", "gRPC",
     "WebSockets", "Microservices", "Tailwind CSS",
-    # Data, ML & AI
     "Machine Learning", "Deep Learning", "Natural Language Processing", "NLP",
     "Computer Vision", "Large Language Models", "LLM", "RAG", "Generative AI",
     "PyTorch", "TensorFlow", "scikit-learn", "pandas", "NumPy", "Spark", "Apache Spark",
     "Kafka", "Airflow", "dbt", "Snowflake", "ETL", "Data Pipelines", "Data Engineering",
     "Feature Engineering", "Model Evaluation", "Fine-Tuning", "Vector Databases",
-    # Databases & Storage
     "PostgreSQL", "MySQL", "SQLite", "MongoDB", "Redis", "Elasticsearch", "Cassandra",
     "DynamoDB", "BigQuery", "Redshift",
-    # Cloud & DevOps
     "AWS", "GCP", "Google Cloud", "Azure", "Docker", "Kubernetes", "Terraform",
     "CI/CD", "GitHub Actions", "Jenkins", "Linux", "Git", "Gradle", "Maven",
     "Observability", "Prometheus", "Grafana", "Cloud Infrastructure", "Serverless",
-    # CS & Engineering Practices
     "Data Structures", "Algorithms", "Object-Oriented Design", "Distributed Systems",
     "System Design", "Scalability", "High Availability", "Fault Tolerance", "Low Latency",
     "Unit Testing", "Integration Testing", "Test-Driven Development", "TDD", "pytest",
@@ -41,7 +32,6 @@ _KNOWN_BUZZWORDS: tuple[str, ...] = (
     "Cross-Functional Collaboration", "Technical Documentation", "Debugging", "Root Cause Analysis",
 )
 
-# Canonical synonym groups: if resume has any alias and JD uses target, normalize/include target.
 _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
     "PostgreSQL": ("postgres", "postgresql"),
     "JavaScript": ("js", "javascript"),
@@ -80,7 +70,7 @@ _STOP_ACRONYMS = {
 
 
 def read_resume_text(path: str | Path) -> str:
-    """Read resume text from .md, .txt, or .docx files."""
+    """Read resume text from .md or .txt files."""
     p = Path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Base resume not found: {p}")
@@ -89,27 +79,7 @@ def read_resume_text(path: str | Path) -> str:
     if suffix in {".md", ".txt", ".markdown"}:
         return p.read_text(encoding="utf-8")
 
-    if suffix == ".docx":
-        try:
-            import docx  # type: ignore
-
-            doc = docx.Document(str(p))
-            lines = [para.text.strip() for para in doc.paragraphs if para.text.strip()]
-            return "\n".join(lines)
-        except ImportError:
-            with zipfile.ZipFile(p) as zf:
-                xml_bytes = zf.read("word/document.xml")
-            root = ElementTree.fromstring(xml_bytes)
-            paragraphs: list[str] = []
-            for p_elem in root.iter():
-                if p_elem.tag.endswith("}p"):
-                    texts = [t.text for t in p_elem.iter() if t.tag.endswith("}t") and t.text]
-                    line = "".join(texts).strip()
-                    if line:
-                        paragraphs.append(line)
-            return "\n".join(paragraphs)
-
-    raise ValueError(f"Unsupported resume format `{suffix}`. Use .md, .txt, or .docx.")
+    raise ValueError(f"Unsupported resume format `{suffix}`. Use .md or .txt.")
 
 
 def _term_pattern(term: str) -> re.Pattern[str]:
@@ -147,7 +117,6 @@ def extract_jd_keywords(jd_text: str, *, max_keywords: int = 25) -> list[str]:
                 weight += 3
             scores[kw] += weight
 
-    # Also capture uppercase technical acronyms not already covered (e.g. CUDA, FPGA, SOC2).
     known_lower = {k.lower() for k in scores}
     for acro in _ACRONYM_RE.findall(jd_text):
         clean = acro.strip(".,;:/")
@@ -156,8 +125,7 @@ def extract_jd_keywords(jd_text: str, *, max_keywords: int = 25) -> list[str]:
         if any(c.isalpha() for c in clean):
             scores[clean] += 1
 
-    ranked = [kw for kw, _ in scores.most_common(max_keywords)]
-    return ranked
+    return [kw for kw, _ in scores.most_common(max_keywords)]
 
 
 def compute_keyword_match(resume_text: str, jd_keywords: list[str]) -> tuple[float, list[str], list[str]]:
@@ -166,8 +134,7 @@ def compute_keyword_match(resume_text: str, jd_keywords: list[str]) -> tuple[flo
         return 100.0, [], []
     matched = [kw for kw in jd_keywords if contains_term(resume_text, kw)]
     missing = [kw for kw in jd_keywords if kw not in matched]
-    score = round((len(matched) / len(jd_keywords)) * 100.0, 1)
-    return score, matched, missing
+    return round((len(matched) / len(jd_keywords)) * 100.0, 1), matched, missing
 
 
 def audit_ats_compliance(resume_markdown: str, jd_keywords: list[str] | None = None) -> AtsAuditResult:
@@ -176,31 +143,21 @@ def audit_ats_compliance(resume_markdown: str, jd_keywords: list[str] | None = N
     warnings: list[str] = []
 
     lines = resume_markdown.splitlines()
-    # 1. No Markdown or HTML tables (multi-column parsers scramble table cells).
-    table_lines = [ln for ln in lines if re.match(r"^\s*\|.+\|\s*$", ln)]
-    if table_lines or re.search(r"<table\b", resume_markdown, re.I):
+    if any(re.match(r"^\s*\|.+\|\s*$", ln) for ln in lines) or re.search(r"<table\b", resume_markdown, re.I):
         issues.append("Contains table markup; ATS parsers prefer single-column plain sections.")
 
-    # 2. No embedded images or HTML graphics.
     if re.search(r"!\[.*?\]\(.*?\)", resume_markdown) or re.search(r"<img\b", resume_markdown, re.I):
         issues.append("Contains embedded images; ATS systems cannot parse text inside images.")
 
-    # 3. Standard headings check.
-    headings = [
-        m.group(1).strip().lower()
-        for ln in lines
-        if (m := re.match(r"^#{1,3}\s+(.+)$", ln))
-    ]
+    headings = [m.group(1).strip().lower() for ln in lines if (m := re.match(r"^#{1,3}\s+(.+)$", ln))]
     found_std = {h for h in headings if any(std in h for std in _STANDARD_HEADINGS)}
     for required_section in ("skills", "experience", "education"):
         if not any(required_section in h for h in found_std):
             warnings.append(f"Missing standard ATS section heading for `{required_section.title()}`.")
 
-    # 4. Contact info check (email).
     if not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", resume_markdown):
         warnings.append("No email address detected in header.")
 
-    # 5. Word count and keyword stuffing check.
     words = re.findall(r"\b\w+\b", resume_markdown)
     if len(words) < 120:
         warnings.append(f"Resume is very short ({len(words)} words); consider adding quantified impact.")
@@ -212,7 +169,6 @@ def audit_ats_compliance(resume_markdown: str, jd_keywords: list[str] | None = N
         if freq > 6:
             warnings.append(f"Keyword `{kw}` appears {freq} times; avoid keyword stuffing.")
 
-    # 6. Emoji / decorative symbol check.
     if re.search(r"[\U0001F300-\U0001FAFF]", resume_markdown):
         issues.append("Contains emoji characters; remove emojis for strict ATS compatibility.")
 
@@ -230,9 +186,7 @@ def markdown_to_plain_text(md: str) -> str:
             if line.startswith("# "):
                 out_lines.append(title.upper())
             else:
-                out_lines.append("")
-                out_lines.append(title.upper())
-                out_lines.append("-" * len(title))
+                out_lines.extend(["", title.upper(), "-" * len(title)])
             continue
         cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
         cleaned = re.sub(r"\*(.+?)\*", r"\1", cleaned)
@@ -247,8 +201,7 @@ def _find_synonym_upgrades(resume_text: str, missing_keywords: list[str]) -> lis
     for kw in missing_keywords:
         aliases = _SYNONYM_MAP.get(kw)
         if not aliases:
-            # Also check case-insensitive reverse mapping
-            for canonical, group in _SYNONYM_MAP.items():
+            for group in _SYNONYM_MAP.values():
                 if kw.lower() in group:
                     aliases = group
                     break
@@ -271,29 +224,21 @@ def _tailor_deterministic(
     """Tailor resume deterministically using synonym alignment and honest keyword optimization."""
     _, _, missing = compute_keyword_match(base_resume, jd_keywords)
     upgrades = _find_synonym_upgrades(base_resume, missing)
-    added_or_upgraded: list[str] = []
+    upgrade_terms = [target for target, _ in upgrades[:max_keywords_to_add]]
 
     updated = base_resume
-
-    # 1. Inject exact JD phrasing alongside synonyms in Skills or Summary (non-destructive).
-    upgrade_terms = [target for target, _ in upgrades[:max_keywords_to_add]]
-    added_or_upgraded.extend(upgrade_terms)
-
-    # 2. Align Summary line if a ## Summary section exists.
     matched_now = [kw for kw in jd_keywords if contains_term(updated, kw)]
     top_focus = (matched_now + upgrade_terms)[:5]
+
     summary_pattern = re.compile(r"(^##\s+(?:Professional\s+)?Summary\s*\n)([\s\S]*?)(?=\n##\s+|\Z)", re.M | re.I)
     m_sum = summary_pattern.search(updated)
     if m_sum and top_focus:
         header, body = m_sum.group(1), m_sum.group(2).strip()
         role_phrase = job.title.strip()
-        focus_str = ", ".join(top_focus)
         if role_phrase.lower() not in body.lower():
-            tailored_sentence = f"Targeting {role_phrase} roles with focus on {focus_str}."
-            new_body = f"{body} {tailored_sentence}".strip()
-            updated = updated[:m_sum.start()] + header + new_body + "\n" + updated[m_sum.end():]
+            tailored_sentence = f"Targeting {role_phrase} roles with focus on {', '.join(top_focus)}."
+            updated = updated[:m_sum.start()] + header + f"{body} {tailored_sentence}".strip() + "\n" + updated[m_sum.end():]
 
-    # 3. Append a clean ATS-friendly Role-Aligned Keywords line inside ## Skills (or add ## Skills).
     if upgrade_terms:
         skills_line = f"- **Role-Aligned Keywords ({job.company}):** {', '.join(upgrade_terms)}"
         skills_pattern = re.compile(r"(^##\s+(?:Technical\s+)?Skills[^\n]*\n)([\s\S]*?)(?=\n##\s+|\Z)", re.M | re.I)
@@ -301,12 +246,11 @@ def _tailor_deterministic(
         if m_skills:
             header, body = m_skills.group(1), m_skills.group(2).rstrip()
             if "Role-Aligned Keywords" not in body:
-                new_block = f"{header}{body}\n{skills_line}\n"
-                updated = updated[:m_skills.start()] + new_block + updated[m_skills.end():]
+                updated = updated[:m_skills.start()] + f"{header}{body}\n{skills_line}\n" + updated[m_skills.end():]
         else:
             updated = updated.rstrip() + f"\n\n## Skills\n{skills_line}\n"
 
-    return updated, added_or_upgraded
+    return updated, upgrade_terms
 
 
 def _tailor_with_gemini(
@@ -315,15 +259,15 @@ def _tailor_with_gemini(
     jd_keywords: list[str],
     *,
     model: str,
-) -> str | None:
-    """Optionally use google-genai to rewrite Summary/Skills/Bullets for ATS alignment."""
+) -> tuple[str | None, str | None]:
+    """Optionally use google-genai to rewrite Summary/Skills/Bullets. Returns (markdown, error_reason)."""
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key:
-        return None
+        return None, "GEMINI_API_KEY / GOOGLE_API_KEY is not set"
     try:
         from google import genai  # type: ignore
     except ImportError:
-        return None
+        return None, "google-genai package is not installed"
 
     prompt = f"""You are an expert ATS (Applicant Tracking System) resume editor.
 Rewrite the candidate's Markdown resume to maximize ATS keyword alignment for the target job while staying 100% truthful to the candidate's real background.
@@ -357,39 +301,10 @@ BASE RESUME:
             text = re.sub(r"^```(?:markdown|md)?\s*\n?", "", text)
             text = re.sub(r"\n?```\s*$", "", text).strip()
         if len(text) < 120:
-            return None
-        return text + "\n"
-    except Exception:
-        return None
-
-
-def _write_optional_docx(markdown_text: str, out_path: Path) -> bool:
-    """Write a clean single-column ATS-safe .docx if python-docx is installed."""
-    try:
-        import docx  # type: ignore
-    except ImportError:
-        return False
-
-    doc = docx.Document()
-    for line in markdown_text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("# "):
-            doc.add_heading(stripped[2:].strip(), level=0)
-        elif stripped.startswith("## "):
-            doc.add_heading(stripped[3:].strip(), level=1)
-        elif stripped.startswith("### "):
-            doc.add_heading(stripped[4:].strip(), level=2)
-        elif stripped.startswith("- "):
-            clean = re.sub(r"\*\*(.+?)\*\*", r"\1", stripped[2:].strip())
-            doc.add_paragraph(clean, style="List Bullet")
-        else:
-            clean = re.sub(r"\*\*(.+?)\*\*", r"\1", stripped)
-            clean = re.sub(r"\*(.+?)\*", r"\1", clean)
-            doc.add_paragraph(clean)
-    doc.save(str(out_path))
-    return True
+            return None, "Gemini returned empty or overly short resume text"
+        return text + "\n", None
+    except Exception as exc:
+        return None, str(exc)
 
 
 def _slugify(value: str, max_len: int = 40) -> str:
@@ -406,6 +321,11 @@ def format_ats_report(result: AtsTailorResult, job: JobListing) -> str:
         f"- **Tailoring Mode:** `{result.mode_used}`",
         f"- **ATS Keyword Match:** {result.match_score_before}% → **{result.match_score_after}%**",
         f"- **ATS Format Audit:** {'PASSED' if result.audit.passed else 'ISSUES FOUND'} (Score: {result.audit.score}/100)",
+    ]
+    if result.notes:
+        lines.append(f"- **Note:** {result.notes}")
+
+    lines.extend([
         "",
         "## Matched JD Buzzwords",
         ", ".join(result.matched_keywords) if result.matched_keywords else "_None detected_",
@@ -417,7 +337,7 @@ def format_ats_report(result: AtsTailorResult, job: JobListing) -> str:
         ", ".join(result.missing_jd_keywords) if result.missing_jd_keywords else "_All extracted JD keywords covered!_",
         "",
         "## ATS Compliance Checks",
-    ]
+    ])
     if not result.audit.issues and not result.audit.warnings:
         lines.append("- All single-column formatting, heading, and readability checks passed.")
     for issue in result.audit.issues:
@@ -436,16 +356,16 @@ def tailor_resume(
     write_files: bool = True,
 ) -> AtsTailorResult:
     """Tailor a base resume to a job listing while verifying ATS standards."""
-    jd_text = f"{job.title}\n{job.description}"
-    jd_keywords = extract_jd_keywords(jd_text)
+    jd_keywords = extract_jd_keywords(f"{job.title}\n{job.description}")
     score_before, matched_before, _ = compute_keyword_match(base_resume_text, jd_keywords)
 
     mode_used = "deterministic"
     tailored_md: str | None = None
     added_or_upgraded: list[str] = []
+    notes: str | None = None
 
     if config.mode in {"auto", "gemini"}:
-        llm_output = _tailor_with_gemini(
+        llm_output, gemini_err = _tailor_with_gemini(
             base_resume_text,
             job,
             jd_keywords,
@@ -454,6 +374,10 @@ def tailor_resume(
         if llm_output:
             tailored_md = llm_output
             mode_used = f"gemini:{config.gemini_model}"
+        elif config.mode == "gemini":
+            raise RuntimeError(f"Gemini ATS tailoring failed: {gemini_err}")
+        elif gemini_err and "not set" not in gemini_err:
+            notes = f"Gemini fallback to deterministic ({gemini_err})"
 
     if tailored_md is None:
         tailored_md, added_or_upgraded = _tailor_deterministic(
@@ -483,6 +407,7 @@ def tailor_resume(
         added_or_upgraded_keywords=added_or_upgraded,
         missing_jd_keywords=missing_after,
         audit=audit,
+        notes=notes,
     )
 
     if write_files:
@@ -498,12 +423,7 @@ def tailor_resume(
         txt_path.write_text(plain_text, encoding="utf-8")
         report_path.write_text(format_ats_report(result, job), encoding="utf-8")
 
-        files = [str(md_path), str(txt_path), str(report_path)]
-        docx_path = target_dir / "resume_ats.docx"
-        if _write_optional_docx(tailored_md, docx_path):
-            files.append(str(docx_path))
-
         result.output_dir = str(target_dir)
-        result.files_written = files
+        result.files_written = [str(md_path), str(txt_path), str(report_path)]
 
     return result

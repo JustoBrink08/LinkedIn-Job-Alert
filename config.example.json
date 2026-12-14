@@ -39,17 +39,8 @@
   },
   "notifications": {
     "macos_notification": true,
-    "webhook_url": null,
     "digest_path": "alerts/latest_24h.md",
-    "notify_on_first_run": true,
-    "email": {
-      "enabled": false,
-      "smtp_host": "smtp.gmail.com",
-      "smtp_port": 587,
-      "username": "",
-      "password_env": "SMTP_PASSWORD",
-      "to_email": ""
-    }
+    "notify_on_first_run": true
   },
   "ats": {
     "enabled": true,

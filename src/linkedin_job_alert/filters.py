@@ -7,7 +7,7 @@ import re
 from .models import FilterConfig, JobListing
 from .recency import is_within_window
 
-_INTERN_RE = re.compile(r"\b(?:intern|internship|co-?op|summer\s+20\d\d|winter\s+20\d\d|fall\s+20\d\d)\b", re.I)
+_INTERN_RE = re.compile(r"\b(?:intern|internship|co-?op)\b", re.I)
 _PART_TIME_RE = re.compile(r"\bpart[\s-]?time\b", re.I)
 _CONTRACT_RE = re.compile(r"\b(?:contract|contractor|temporary|freelance)\b", re.I)
 _FULL_TIME_RE = re.compile(r"\bfull[\s-]?time\b", re.I)
@@ -27,13 +27,14 @@ _YEARS_EXP_RE = re.compile(
 def classify_listing(listing: JobListing) -> JobListing:
     """Populate inferred job_type, work_mode, experience_level, and years_required."""
     title = listing.title or ""
+    raw_emp = str(listing.raw.get("employment_type") or listing.raw.get("job_type") or "")
     combined = f"{title}\n{listing.location}\n{listing.description}"
 
-    if _INTERN_RE.search(title) or _INTERN_RE.search(listing.description[:1200]):
+    if _INTERN_RE.search(title) or _INTERN_RE.search(raw_emp):
         listing.job_type = "internship"
-    elif _CONTRACT_RE.search(title) or _CONTRACT_RE.search(listing.description[:800]):
+    elif _CONTRACT_RE.search(title) or _CONTRACT_RE.search(raw_emp):
         listing.job_type = "contract"
-    elif _PART_TIME_RE.search(title) or _PART_TIME_RE.search(listing.description[:800]):
+    elif _PART_TIME_RE.search(title) or _PART_TIME_RE.search(raw_emp):
         listing.job_type = "part_time"
     elif _FULL_TIME_RE.search(combined) or listing.job_type == "unknown":
         listing.job_type = "full_time"
@@ -45,17 +46,17 @@ def classify_listing(listing: JobListing) -> JobListing:
     elif _ONSITE_RE.search(combined):
         listing.work_mode = "onsite"
 
-    if listing.job_type == "internship":
-        listing.experience_level = "internship"
-    elif _SENIOR_TITLE_RE.search(title):
+    if _SENIOR_TITLE_RE.search(title):
         listing.experience_level = "senior"
+    elif listing.job_type == "internship":
+        listing.experience_level = "internship"
     elif _ENTRY_RE.search(combined):
         listing.experience_level = "entry"
     else:
         listing.experience_level = "mid"
 
     years_found = [int(m.group(1)) for m in _YEARS_EXP_RE.finditer(listing.description)]
-    listing.years_required = min(years_found) if years_found else None
+    listing.years_required = max(years_found) if years_found else None
     return listing
 
 
@@ -84,15 +85,21 @@ def score_listing(listing: JobListing, filters: FilterConfig) -> JobListing:
     return listing
 
 
-def matches_filters(listing: JobListing, filters: FilterConfig) -> tuple[bool, str | None]:
+def matches_filters(
+    listing: JobListing,
+    filters: FilterConfig,
+    *,
+    include_unknown_age_override: bool | None = None,
+) -> tuple[bool, str | None]:
     """Evaluate a listing against all configured 24h and user customization filters."""
     classify_listing(listing)
     score_listing(listing, filters)
 
+    allow_unknown = filters.include_unknown_age if include_unknown_age_override is None else include_unknown_age_override
     if not is_within_window(
         listing,
         max_age_hours=filters.max_age_hours,
-        include_unknown_age=filters.include_unknown_age,
+        include_unknown_age=allow_unknown,
     ):
         return False, "outside_time_window"
 
@@ -141,11 +148,20 @@ def matches_filters(listing: JobListing, filters: FilterConfig) -> tuple[bool, s
     return True, None
 
 
-def filter_listings(listings: list[JobListing], filters: FilterConfig) -> list[JobListing]:
+def filter_listings(
+    listings: list[JobListing],
+    filters: FilterConfig,
+    *,
+    include_unknown_age_override: bool | None = None,
+) -> list[JobListing]:
     """Filter, deduplicate by job_id, and rank listings by recency and match score."""
     deduped: dict[str, JobListing] = {}
     for item in listings:
-        ok, _ = matches_filters(item, filters)
+        ok, _ = matches_filters(
+            item,
+            filters,
+            include_unknown_age_override=include_unknown_age_override,
+        )
         if not ok:
             continue
         existing = deduped.get(item.job_id)

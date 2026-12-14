@@ -37,26 +37,12 @@ class FilterConfig:
 
 
 @dataclass
-class EmailConfig:
-    """Optional SMTP email notification settings."""
-
-    enabled: bool = False
-    smtp_host: str = "smtp.gmail.com"
-    smtp_port: int = 587
-    username: str = ""
-    password_env: str = "SMTP_PASSWORD"
-    to_email: str = ""
-
-
-@dataclass
 class NotificationConfig:
     """Notification delivery configuration."""
 
     macos_notification: bool = True
-    webhook_url: str | None = None
     digest_path: str = "alerts/latest_24h.md"
     notify_on_first_run: bool = True
-    email: EmailConfig = field(default_factory=EmailConfig)
 
 
 @dataclass
@@ -146,5 +132,6 @@ class AtsTailorResult:
     added_or_upgraded_keywords: list[str] = field(default_factory=list)
     missing_jd_keywords: list[str] = field(default_factory=list)
     audit: AtsAuditResult = field(default_factory=lambda: AtsAuditResult(passed=True, score=100))
+    notes: str | None = None
     output_dir: str | None = None
     files_written: list[str] = field(default_factory=list)

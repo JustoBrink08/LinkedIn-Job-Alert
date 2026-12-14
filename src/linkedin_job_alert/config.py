@@ -10,7 +10,6 @@ from .models import (
     AgentReachConfig,
     AppConfig,
     AtsConfig,
-    EmailConfig,
     FilterConfig,
     NotificationConfig,
     SearchProfile,
@@ -75,20 +74,10 @@ def load_config(path: str | Path) -> AppConfig:
     )
 
     notif_raw = data.get("notifications") or {}
-    email_raw = notif_raw.get("email") or {}
     notifications = NotificationConfig(
         macos_notification=bool(notif_raw.get("macos_notification", True)),
-        webhook_url=notif_raw.get("webhook_url") or None,
         digest_path=str(notif_raw.get("digest_path", "alerts/latest_24h.md")),
         notify_on_first_run=bool(notif_raw.get("notify_on_first_run", True)),
-        email=EmailConfig(
-            enabled=bool(email_raw.get("enabled", False)),
-            smtp_host=str(email_raw.get("smtp_host", "smtp.gmail.com")),
-            smtp_port=int(email_raw.get("smtp_port", 587)),
-            username=str(email_raw.get("username", "")),
-            password_env=str(email_raw.get("password_env", "SMTP_PASSWORD")),
-            to_email=str(email_raw.get("to_email", "")),
-        ),
     )
 
     ats_raw = data.get("ats") or {}
@@ -125,10 +114,7 @@ def init_workspace(
     """Create starter config.json and resume.md if they do not exist yet."""
     created: list[str] = []
     if not config_dest.exists():
-        if example_config.is_file():
-            raw = json.loads(example_config.read_text(encoding="utf-8"))
-        else:
-            raw = {}
+        raw = json.loads(example_config.read_text(encoding="utf-8")) if example_config.is_file() else {}
         if isinstance(raw, dict) and isinstance(raw.get("ats"), dict) and not resume_dest.exists():
             raw["ats"]["base_resume_path"] = str(resume_dest)
         config_dest.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")

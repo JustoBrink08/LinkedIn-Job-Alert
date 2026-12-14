@@ -1,9 +1,8 @@
-import io
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -80,21 +79,23 @@ Required Qualifications:
         self.assertIn("FastAPI", kws)
         self.assertIn("CUDA", kws)
 
-    def test_read_docx_stdlib_fallback(self) -> None:
+    def test_read_resume_text_rejects_unsupported_format(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            docx_path = Path(tmpdir) / "sample.docx"
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w") as zf:
-                zf.writestr(
-                    "word/document.xml",
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                    "<w:body><w:p><w:r><w:t>Jane Doe - Python Engineer</w:t></w:r></w:p></w:body>"
-                    "</w:document>",
-                )
-            docx_path.write_bytes(buf.getvalue())
-            text = read_resume_text(docx_path)
-            self.assertIn("Jane Doe - Python Engineer", text)
+            pdf = Path(tmpdir) / "resume.pdf"
+            pdf.write_text("dummy", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                read_resume_text(pdf)
+
+    def test_gemini_mode_raises_on_failure_and_auto_notes_fallback(self) -> None:
+        base_resume = "# Name\nname@example.com\n\n## Skills\nPython\n\n## Experience\nDev\n\n## Education\nBS\n"
+        job = JobListing(job_id="1", title="SWE Intern", company="Co", location="SF", url="", description="Python SQL")
+        with patch("linkedin_job_alert.ats_tailor._tailor_with_gemini", return_value=(None, "quota exceeded")):
+            with self.assertRaises(RuntimeError):
+                tailor_resume(base_resume, job, AtsConfig(mode="gemini"), write_files=False)
+
+            res = tailor_resume(base_resume, job, AtsConfig(mode="auto"), write_files=False)
+            self.assertEqual(res.mode_used, "deterministic")
+            self.assertIn("quota exceeded", res.notes or "")
 
 
 if __name__ == "__main__":

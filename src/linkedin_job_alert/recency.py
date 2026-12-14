@@ -8,6 +8,8 @@ from typing import Any
 
 from .models import JobListing
 
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
 _RELATIVE_PATTERNS: list[tuple[re.Pattern[str], float]] = [
     (re.compile(r"\b(?:just\s*now|moments?\s*ago|today)\b", re.I), 0.0),
     (re.compile(r"刚刚|今天"), 0.0),
@@ -23,27 +25,31 @@ _RELATIVE_PATTERNS: list[tuple[re.Pattern[str], float]] = [
     (re.compile(r"(\d+)\s*周前"), 24.0 * 7.0),
     (re.compile(r"\b(\d+)\s*(?:months?|mos?)\s*ago\b", re.I), 24.0 * 30.0),
     (re.compile(r"(\d+)\s*个?月前"), 24.0 * 30.0),
-    # Compact formats sometimes returned by scrapers, e.g. "5h", "1d", "30m"
     (re.compile(r"^\s*(?:reposted\s+|posted\s+)?(\d+)\s*m\s*$", re.I), 1.0 / 60.0),
     (re.compile(r"^\s*(?:reposted\s+|posted\s+)?(\d+)\s*h\s*$", re.I), 1.0),
     (re.compile(r"^\s*(?:reposted\s+|posted\s+)?(\d+)\s*d\s*$", re.I), 24.0),
 ]
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def _parse_datetime(value: Any) -> tuple[datetime | None, bool]:
+    """Return (utc_datetime, is_date_only)."""
     if value is None:
-        return None
+        return None, False
     if isinstance(value, (int, float)):
         ts = float(value)
-        if ts > 1e12:  # milliseconds
+        if ts > 1e12:
             ts /= 1000.0
         if ts <= 0:
-            return None
-        return datetime.fromtimestamp(ts, tz=timezone.utc)
+            return None, False
+        return datetime.fromtimestamp(ts, tz=timezone.utc).replace(microsecond=0), False
 
     text = str(value).strip()
     if not text or text.upper() in {"N/A", "NONE", "NULL"}:
-        return None
+        return None, False
+
+    if _DATE_ONLY_RE.match(text):
+        dt = datetime.fromisoformat(text).replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
+        return dt, True
 
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
@@ -51,9 +57,9 @@ def _parse_datetime(value: Any) -> datetime | None:
         dt = datetime.fromisoformat(text)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
+        return dt.astimezone(timezone.utc).replace(microsecond=0), False
     except ValueError:
-        return None
+        return None, False
 
 
 def _parse_relative_hours(text: str) -> tuple[float, str] | None:
@@ -63,10 +69,17 @@ def _parse_relative_hours(text: str) -> tuple[float, str] | None:
         if not match:
             continue
         if match.lastindex:
-            qty = float(match.group(1))
-            return qty * unit_hours, match.group(0).strip()
+            return float(match.group(1)) * unit_hours, match.group(0).strip()
         return unit_hours, match.group(0).strip()
     return None
+
+
+def _format_age_label(age_hours: float) -> str:
+    if age_hours < 1.0:
+        return f"{max(1, int(round(age_hours * 60)))}m ago"
+    if age_hours < 48.0:
+        return f"{int(round(age_hours))}h ago"
+    return f"{int(round(age_hours / 24.0))}d ago"
 
 
 def extract_recency(
@@ -77,7 +90,7 @@ def extract_recency(
     now: datetime | None = None,
 ) -> tuple[str | None, float | None, str | None]:
     """Extract (posted_at_iso, age_hours, posted_age_text) from AgentReach fields."""
-    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
     raw = raw or {}
 
     candidate_values: list[Any] = [published_at]
@@ -87,42 +100,38 @@ def extract_recency(
             if key in container:
                 candidate_values.append(container[key])
 
+    date_only_fallback: datetime | None = None
     for val in candidate_values:
-        dt = _parse_datetime(val)
-        if dt is not None:
-            age_hours = max(0.0, (ref_now - dt).total_seconds() / 3600.0)
-            age_label = _format_age_label(age_hours)
-            return dt.isoformat().replace("+00:00", "Z"), round(age_hours, 2), age_label
+        dt, is_date_only = _parse_datetime(val)
+        if dt is None:
+            continue
+        if is_date_only:
+            date_only_fallback = date_only_fallback or dt
+            continue
+        age_hours = max(0.0, (ref_now - dt).total_seconds() / 3600.0)
+        return dt.isoformat().replace("+00:00", "Z"), round(age_hours, 2), _format_age_label(age_hours)
 
-    # Fallback: check relative time strings in metadata fields first, then job header text.
+    # Check relative-time strings before falling back to date-only strings (which lack hour precision).
     relative_candidates: list[str] = []
     for container in (raw, source):
         for key in ("relative_time", "posted_text", "time_ago", "posted_at", "time", "date"):
             val = container.get(key)
             if isinstance(val, str) and val.strip():
                 relative_candidates.append(val)
-
-    header_lines = [line.strip() for line in (text or "").splitlines()[:20] if line.strip()]
-    relative_candidates.extend(header_lines)
+    relative_candidates.extend(line.strip() for line in (text or "").splitlines()[:20] if line.strip())
 
     for candidate in relative_candidates:
         parsed = _parse_relative_hours(candidate)
         if parsed is not None:
             age_hours, age_label = parsed
-            approx_dt = ref_now - timedelta(hours=age_hours)
+            approx_dt = (ref_now - timedelta(hours=age_hours)).replace(microsecond=0)
             return approx_dt.isoformat().replace("+00:00", "Z"), round(age_hours, 2), age_label
 
+    if date_only_fallback is not None:
+        age_hours = max(0.0, (ref_now - date_only_fallback).total_seconds() / 3600.0)
+        return date_only_fallback.isoformat().replace("+00:00", "Z"), round(age_hours, 2), _format_age_label(age_hours)
+
     return None, None, None
-
-
-def _format_age_label(age_hours: float) -> str:
-    if age_hours < 1.0:
-        mins = max(1, int(round(age_hours * 60)))
-        return f"{mins}m ago"
-    if age_hours < 48.0:
-        return f"{int(round(age_hours))}h ago"
-    days = int(round(age_hours / 24.0))
-    return f"{days}d ago"
 
 
 def is_within_window(

@@ -9,58 +9,34 @@ import sys
 import time
 from pathlib import Path
 
-from .agent_reach_client import AgentReachClient, AgentReachError
+from .agent_reach_client import AgentReachClient, AgentReachError, client_from_config
 from .ats_tailor import format_ats_report, read_resume_text, tailor_resume
 from .config import init_workspace, load_config
+from .filters import filter_listings
 from .models import JobListing
-from .pipeline import fetch_matching_24h_jobs, run_check_once
+from .pipeline import STOP_ERROR_CODES, fetch_matching_24h_jobs, run_check_once
 from .state import StateStore
 
 
-def _print_jobs_table(jobs: list[JobListing | dict]) -> None:
+def _print_jobs_table(jobs: list[JobListing]) -> None:
     if not jobs:
         print("No matching jobs posted within the configured window.")
         return
 
     for idx, job in enumerate(jobs, start=1):
-        if isinstance(job, dict):
-            title = job["title"]
-            company = job["company"]
-            location = job["location"]
-            age = job.get("posted_age_text") or "recent"
-            score = job.get("match_score", 0.0)
-            url = job["url"]
-            jtype = job.get("job_type", "unknown")
-            wmode = job.get("work_mode", "unknown")
-        else:
-            title = job.title
-            company = job.company
-            location = job.location
-            age = job.posted_age_text or "recent"
-            score = job.match_score
-            url = job.url
-            jtype = job.job_type
-            wmode = job.work_mode
-
-        print(f"{idx}. {title} @ {company}")
-        print(f"   Location: {location} ({wmode}) | Type: {jtype} | Posted: {age} | Match: {score}%")
-        print(f"   URL: {url}")
+        age = job.posted_age_text or "recent"
+        print(f"{idx}. {job.title} @ {job.company}")
+        print(f"   Location: {job.location} ({job.work_mode}) | Type: {job.job_type} | Posted: {age} | Match: {job.match_score}%")
+        print(f"   URL: {job.url}")
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
-    created = init_workspace(
-        config_dest=Path(args.config),
-        resume_dest=Path(args.resume),
-    )
-    if created:
-        print("Created:", ", ".join(created))
-    else:
-        print("Workspace already initialized (config and resume exist).")
+    created = init_workspace(config_dest=Path(args.config), resume_dest=Path(args.resume))
+    print("Created: " + ", ".join(created) if created else "Workspace already initialized (config and resume exist).")
 
-    client = AgentReachClient()
     try:
         print("\nAgentReach status:")
-        print(client.doctor())
+        print(AgentReachClient().doctor())
     except AgentReachError as exc:
         print(f"\nAgentReach check warning: {exc}", file=sys.stderr)
     return 0
@@ -74,17 +50,14 @@ def _cmd_check(args: argparse.Namespace) -> int:
         for s in cfg.searches:
             s.backend = args.backend
 
-    summary = run_check_once(
-        cfg,
-        dry_run=args.dry_run,
-        tailor_resumes=not args.no_tailor,
-    )
+    summary = run_check_once(cfg, dry_run=args.dry_run, tailor_resumes=not args.no_tailor)
 
     if args.json:
         payload = {
             "fetched_count": summary.fetched_count,
             "matched_24h_count": len(summary.matched_24h_jobs),
             "new_count": len(summary.new_jobs),
+            "first_run_suppressed": summary.first_run_suppressed,
             "jobs_24h": [dataclasses.asdict(j) for j in summary.matched_24h_jobs],
             "new_jobs": [dataclasses.asdict(j) for j in summary.new_jobs],
             "tailored": {
@@ -94,6 +67,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
                     "match_score_before": v.match_score_before,
                     "match_score_after": v.match_score_after,
                     "audit_passed": v.audit.passed,
+                    "notes": v.notes,
                 }
                 for k, v in summary.tailored_results.items()
             },
@@ -102,10 +76,11 @@ def _cmd_check(args: argparse.Namespace) -> int:
         }
         print(json.dumps(payload, indent=2))
     else:
+        alert_label = f"{len(summary.new_jobs)}" + (" (suppressed on first run)" if summary.first_run_suppressed else "")
         print(
             f"Fetched {summary.fetched_count} listing(s) | "
             f"Matched (<= {cfg.filters.max_age_hours}h): {len(summary.matched_24h_jobs)} | "
-            f"New alerts: {len(summary.new_jobs)}"
+            f"New alerts: {alert_label}"
         )
         _print_jobs_table(summary.matched_24h_jobs)
         if summary.tailored_results:
@@ -130,28 +105,21 @@ def _cmd_list_24h(args: argparse.Namespace) -> int:
         cfg.filters.include_unknown_age = True
 
     if args.refresh:
-        client = AgentReachClient(
-            binary=cfg.agent_reach.binary,
-            min_search_interval_seconds=cfg.agent_reach.min_search_interval_seconds,
-            timeout_seconds=cfg.agent_reach.timeout_seconds,
-        )
-        _, jobs, errors = fetch_matching_24h_jobs(cfg, client)
-        if args.json:
-            print(json.dumps([dataclasses.asdict(j) for j in jobs], indent=2))
-        else:
-            print(f"Live 24h matching listings ({len(jobs)}):")
-            _print_jobs_table(jobs)
-            for err in errors:
-                print(f"Warning: {err}", file=sys.stderr)
-        return 0
-
-    store = StateStore(cfg.db_path)
-    rows = store.get_recent_24h_jobs(max_age_hours=cfg.filters.max_age_hours)
-    if args.json:
-        print(json.dumps(rows, indent=2))
+        _, jobs, errors, _ = fetch_matching_24h_jobs(cfg, client_from_config(cfg))
+        label = "Live"
     else:
-        print(f"Cached 24h matching listings ({len(rows)}):")
-        _print_jobs_table(rows)
+        cached = StateStore(cfg.db_path).get_recent_24h_jobs(max_age_hours=cfg.filters.max_age_hours)
+        jobs = filter_listings(cached, cfg.filters)
+        errors = []
+        label = "Cached"
+
+    if args.json:
+        print(json.dumps([dataclasses.asdict(j) for j in jobs], indent=2))
+    else:
+        print(f"{label} 24h matching listings ({len(jobs)}):")
+        _print_jobs_table(jobs)
+        for err in errors:
+            print(f"Warning: {err}", file=sys.stderr)
     return 0
 
 
@@ -167,9 +135,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 f"matched_24h={len(summary.matched_24h_jobs)} "
                 f"new={len(summary.new_jobs)}"
             )
-            if summary.errors:
-                for err in summary.errors:
-                    print(f"[warn] {err}", file=sys.stderr)
+            for err in summary.errors:
+                print(f"[warn] {err}", file=sys.stderr)
+            if summary.fatal_error_code in STOP_ERROR_CODES:
+                print(f"Stopping watch due to `{summary.fatal_error_code}`. Resolve and re-run.", file=sys.stderr)
+                return 1
             time.sleep(interval)
     except KeyboardInterrupt:
         print("\nStopped watching.")
@@ -188,11 +158,7 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
     base_resume = read_resume_text(cfg.ats.base_resume_path)
 
     if args.url:
-        client = AgentReachClient(
-            binary=cfg.agent_reach.binary,
-            timeout_seconds=cfg.agent_reach.timeout_seconds,
-        )
-        job = client.read_linkedin_job(args.url, backend=args.backend or "auto")
+        job = client_from_config(cfg).read_linkedin_job(args.url, backend=args.backend or "auto")
         if job is None:
             print(f"Could not read job from {args.url}", file=sys.stderr)
             return 1
@@ -220,16 +186,14 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    store = StateStore(cfg.db_path)
-    stats = store.get_stats()
+    stats = StateStore(cfg.db_path).get_stats()
     print("Database stats:", json.dumps(stats, indent=2))
     print("\nConfigured search profiles:")
     for sp in cfg.searches:
         print(f"  - {sp.name}: query={sp.query!r}, location={sp.location!r}, limit={sp.limit}, backend={sp.backend}")
-    client = AgentReachClient(binary=cfg.agent_reach.binary)
     try:
         print("\nAgentReach doctor:")
-        print(client.doctor())
+        print(client_from_config(cfg).doctor())
     except AgentReachError as exc:
         print(f"\nAgentReach warning: {exc}", file=sys.stderr)
     return 0
@@ -271,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tailor.add_argument("--title", help="Job title (used with --jd-file)")
     p_tailor.add_argument("--company", help="Company name (used with --jd-file)")
     p_tailor.add_argument("--location", help="Job location (used with --jd-file)")
-    p_tailor.add_argument("--resume", help="Path to base resume (.md, .txt, .docx)")
+    p_tailor.add_argument("--resume", help="Path to base resume (.md, .txt)")
     p_tailor.add_argument("--out-dir", help="Output directory for tailored resume files")
     p_tailor.add_argument("--mode", choices=["auto", "gemini", "deterministic"], help="Tailoring mode")
     p_tailor.add_argument("--backend", choices=["auto", "opencli", "public-web"], help="AgentReach backend")

@@ -25,14 +25,14 @@ Use this skill alongside the `agent-reach` skill whenever the user wants to:
    ```bash
    PYTHONPATH=src python3 -m linkedin_job_alert init
    ```
-   Edit `config.json` to customize `searches` and `filters` (`job_types`, `work_modes`, `experience_levels`, `max_years_experience`, `required_keywords`, `any_keywords`, `exclude_keywords`, `exclude_title_keywords`, `include_companies`, `exclude_companies`), and point `ats.base_resume_path` to the user's resume (`.md`, `.txt`, or `.docx`).
+   Edit `config.json` to customize `searches` and `filters` (`job_types`, `work_modes`, `experience_levels`, `max_years_experience`, `required_keywords`, `any_keywords`, `exclude_keywords`, `exclude_title_keywords`, `include_companies`, `exclude_companies`), and point `ats.base_resume_path` to the user's resume (`.md` or `.txt`).
 
 3. **Check for new 24h listings, notify, and auto-tailor resumes**:
    ```bash
    PYTHONPATH=src python3 -m linkedin_job_alert check
    ```
    - Outputs matching jobs posted within 24 hours.
-   - Sends configured notifications (macOS desktop banner, webhook, email) for unseen jobs.
+   - Sends configured macOS desktop notifications for unseen jobs.
    - Updates `alerts/latest_24h.md` and writes tailored ATS resumes + reports under `tailored_resumes/`.
 
 4. **List all matching 24h jobs**:

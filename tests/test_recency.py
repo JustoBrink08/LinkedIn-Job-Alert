@@ -15,12 +15,28 @@ class RecencyTests(unittest.TestCase):
 
     def test_iso_timestamp_within_24h(self) -> None:
         posted_at, age_hours, age_text = extract_recency(
-            published_at="2026-12-14T14:00:00.000Z",
+            published_at="2026-12-14T14:00:00.123456Z",
             now=self.now,
         )
+        # Microseconds stripped for consistent string comparison
         self.assertEqual(posted_at, "2026-12-14T14:00:00Z")
         self.assertAlmostEqual(age_hours, 6.0)
         self.assertEqual(age_text, "6h ago")
+
+    def test_date_only_string_prefers_relative_text_or_end_of_day(self) -> None:
+        now_evening = datetime(2026, 12, 15, 2, 0, 0, tzinfo=timezone.utc)
+        # Date-only string without relative text uses 23:59:59 UTC (within 24h)
+        posted_at, age_hours, _ = extract_recency(published_at="2026-12-14", now=now_evening)
+        self.assertEqual(posted_at, "2026-12-14T23:59:59Z")
+        self.assertLess(age_hours, 24.0)
+
+        # If relative text is also present, prefer relative text over date-only string
+        _, age_rel, _ = extract_recency(
+            published_at="2026-12-14",
+            text="# Role\n\n3 hours ago",
+            now=now_evening,
+        )
+        self.assertAlmostEqual(age_rel, 3.0)
 
     def test_relative_text_in_job_header(self) -> None:
         text = "# Software Engineer Intern\n\nAcme Corp\n\nReposted 4 hours ago\n\nBuild things."

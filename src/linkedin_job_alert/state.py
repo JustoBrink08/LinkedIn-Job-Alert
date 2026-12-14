@@ -1,16 +1,18 @@
-"""SQLite persistence for seen LinkedIn jobs, notifications, and run history."""
+"""SQLite persistence for seen LinkedIn jobs and duplicate-alert prevention."""
 
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Iterator
 
 from .models import JobListing
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 class StateStore:
@@ -21,14 +23,19 @@ class StateStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
-            conn.executescript(
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS seen_jobs (
                     job_id TEXT PRIMARY KEY,
@@ -50,23 +57,13 @@ class StateStore:
                     last_seen_at TEXT NOT NULL,
                     notified_at TEXT,
                     tailored_dir TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS runs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    run_at TEXT NOT NULL,
-                    fetched_count INTEGER NOT NULL,
-                    matched_count INTEGER NOT NULL,
-                    new_count INTEGER NOT NULL,
-                    notes TEXT
-                );
+                )
                 """
             )
 
     def has_any_jobs(self) -> bool:
         with self._connect() as conn:
-            row = conn.execute("SELECT 1 FROM seen_jobs LIMIT 1").fetchone()
-            return row is not None
+            return conn.execute("SELECT 1 FROM seen_jobs LIMIT 1").fetchone() is not None
 
     def is_notified(self, job_id: str) -> bool:
         with self._connect() as conn:
@@ -163,16 +160,15 @@ class StateStore:
                 (now_iso, tailored_dir, job_id),
             )
 
-    def record_run(self, *, fetched_count: int, matched_count: int, new_count: int, notes: str = "") -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO runs (run_at, fetched_count, matched_count, new_count, notes) VALUES (?, ?, ?, ?, ?)",
-                (_utc_now_iso(), fetched_count, matched_count, new_count, notes),
-            )
-
-    def get_recent_24h_jobs(self, *, max_age_hours: float = 24.0) -> list[dict]:
-        """Return stored jobs posted (or first seen if posted_at missing) within 24 hours."""
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat().replace("+00:00", "Z")
+    def get_recent_24h_jobs(self, *, max_age_hours: float = 24.0) -> list[JobListing]:
+        """Return stored jobs posted (or first seen if posted_at missing) within window."""
+        cutoff = (
+            (datetime.now(timezone.utc) - timedelta(hours=max_age_hours))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        now = datetime.now(timezone.utc).replace(microsecond=0)
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -183,17 +179,36 @@ class StateStore:
                 """,
                 (cutoff, cutoff),
             ).fetchall()
-            return [dict(row) for row in rows]
 
-    def get_stats(self) -> dict:
+        listings: list[JobListing] = []
+        for row in rows:
+            age_hours = row["age_hours"]
+            if row["posted_at"]:
+                dt = datetime.fromisoformat(row["posted_at"].replace("Z", "+00:00"))
+                age_hours = round(max(0.0, (now - dt).total_seconds() / 3600.0), 2)
+            listings.append(
+                JobListing(
+                    job_id=row["job_id"],
+                    title=row["title"],
+                    company=row["company"],
+                    location=row["location"],
+                    url=row["url"],
+                    posted_at=row["posted_at"],
+                    posted_age_text=row["posted_age_text"],
+                    age_hours=age_hours,
+                    description=row["description"] or "",
+                    backend=row["backend"] or "public-web",
+                    search_profile=row["search_profile"] or "",
+                    job_type=row["job_type"] or "unknown",
+                    work_mode=row["work_mode"] or "unknown",
+                    experience_level=row["experience_level"] or "unknown",
+                    match_score=float(row["match_score"] or 0.0),
+                )
+            )
+        return listings
+
+    def get_stats(self) -> dict[str, int]:
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM seen_jobs").fetchone()[0]
             notified = conn.execute("SELECT COUNT(*) FROM seen_jobs WHERE notified_at IS NOT NULL").fetchone()[0]
-            runs = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
-            last_run = conn.execute("SELECT run_at, fetched_count, matched_count, new_count FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-            return {
-                "total_seen": total,
-                "total_notified": notified,
-                "total_runs": runs,
-                "last_run": dict(last_run) if last_run else None,
-            }
+            return {"total_seen": total, "total_notified": notified}
