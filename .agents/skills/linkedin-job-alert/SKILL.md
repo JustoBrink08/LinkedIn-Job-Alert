@@ -21,32 +21,27 @@ Use this skill alongside the `agent-reach` skill whenever the user wants to:
    - Read-only only: never auto-apply, message recruiters, or handle user credentials.
    - Never run `agent-reach add linkedin` or `agent-reach login linkedin` without user confirmation; if `NEED_LOGIN` or `NEED_SETUP` occurs, instruct the user to run `agent-reach add linkedin` / `agent-reach login linkedin` in their own browser.
 
-2. **Initialize if needed**:
+2. **Run a check (auto-creates `config.json` & `resume.md` on first run)**:
    ```bash
-   PYTHONPATH=src python3 -m linkedin_job_alert init
+   PYTHONPATH=src python3 -m linkedin_job_alert
    ```
-   Edit `config.json` to customize `searches` and `filters` (`job_types`, `work_modes`, `experience_levels`, `max_years_experience`, `required_keywords`, `any_keywords`, `exclude_keywords`, `exclude_title_keywords`, `include_companies`, `exclude_companies`), and point `ats.base_resume_path` to the user's resume (`.md` or `.txt`).
-
-3. **Check for new 24h listings, notify, and auto-tailor resumes**:
-   ```bash
-   PYTHONPATH=src python3 -m linkedin_job_alert check
-   ```
-   - Outputs matching jobs posted within 24 hours.
-   - Sends configured macOS desktop notifications for unseen jobs.
+   - Fetches matching jobs posted within 24 hours.
+   - Sends macOS desktop notifications for unseen jobs.
    - Updates `alerts/latest_24h.md` and writes tailored ATS resumes + reports under `tailored_resumes/`.
+   - Customize `config.json` (`searches`, `filters`, `ats.base_resume_path`) and `resume.md` as needed.
 
-4. **List all matching 24h jobs**:
+3. **List all matching 24h jobs**:
    ```bash
-   PYTHONPATH=src python3 -m linkedin_job_alert list-24h --refresh
+   PYTHONPATH=src python3 -m linkedin_job_alert jobs --live
    ```
 
-5. **Tailor resume for a single LinkedIn URL**:
+4. **Tailor resume for a single LinkedIn URL or JD file**:
    ```bash
-   PYTHONPATH=src python3 -m linkedin_job_alert tailor --url "https://www.linkedin.com/jobs/view/<id>" --resume resume.md
+   PYTHONPATH=src python3 -m linkedin_job_alert tailor "https://www.linkedin.com/jobs/view/<id>"
    ```
 
-6. **Recurring Alerts in Antigravity**:
-   - Users can run `PYTHONPATH=src python3 -m linkedin_job_alert watch --interval 1800` locally, **or** set up a scheduled Antigravity automation (`/automation`) that invokes `PYTHONPATH=src python3 -m linkedin_job_alert check` on a schedule.
+5. **Recurring Alerts**:
+   - Poll in a terminal with `PYTHONPATH=src python3 -m linkedin_job_alert --watch` (stops automatically if LinkedIn requires login or CAPTCHA), **or** set up a scheduled Antigravity `/automation` that runs `PYTHONPATH=src python3 -m linkedin_job_alert`.
 
 ## Notes on 24-Hour Freshness
 - Without `agent-reach login linkedin`, `agent-reach` uses `public-web` (search-indexed pages, which may lag behind real-time LinkedIn postings and sometimes omit `published_at`).

@@ -1,8 +1,9 @@
-"""Configuration loading, validation, and scaffolding."""
+"""Configuration loading, validation, and automatic first-run setup."""
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -22,13 +23,35 @@ def _as_str_list(value: Any) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()]
 
 
-def load_config(path: str | Path) -> AppConfig:
+def ensure_default_workspace(
+    config_path: Path = Path("config.json"),
+    resume_path: Path = Path("resume.md"),
+) -> None:
+    """Create starter config.json and resume.md on first run when using default path."""
+    if config_path != Path("config.json") or config_path.exists():
+        return
+
+    example_cfg = Path("config.example.json")
+    example_resume = Path("examples/resume.example.md")
+    raw = json.loads(example_cfg.read_text(encoding="utf-8")) if example_cfg.is_file() else {}
+    if isinstance(raw, dict) and isinstance(raw.get("ats"), dict):
+        raw["ats"]["base_resume_path"] = str(resume_path)
+    config_path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+
+    created = [str(config_path)]
+    if not resume_path.exists() and example_resume.is_file():
+        resume_path.write_text(example_resume.read_text(encoding="utf-8"), encoding="utf-8")
+        created.append(str(resume_path))
+    print(f"First-run setup created {', '.join(created)} (edit them to customize searches & resume).", file=sys.stderr)
+
+
+def load_config(path: str | Path, *, auto_init: bool = False) -> AppConfig:
     """Load and validate an AppConfig from a JSON file."""
     config_path = Path(path)
+    if auto_init:
+        ensure_default_workspace(config_path)
     if not config_path.is_file():
-        raise FileNotFoundError(
-            f"Config file not found: {config_path}. Run `linkedin-job-alert init` or copy config.example.json."
-        )
+        raise FileNotFoundError(f"Config file not found: {config_path}")
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -102,26 +125,3 @@ def load_config(path: str | Path) -> AppConfig:
         db_path=str(state_raw.get("db_path", "data/jobs.db")),
         poll_interval_seconds=int(watch_raw.get("poll_interval_seconds", 1800)),
     )
-
-
-def init_workspace(
-    *,
-    config_dest: Path = Path("config.json"),
-    resume_dest: Path = Path("resume.md"),
-    example_config: Path = Path("config.example.json"),
-    example_resume: Path = Path("examples/resume.example.md"),
-) -> list[str]:
-    """Create starter config.json and resume.md if they do not exist yet."""
-    created: list[str] = []
-    if not config_dest.exists():
-        raw = json.loads(example_config.read_text(encoding="utf-8")) if example_config.is_file() else {}
-        if isinstance(raw, dict) and isinstance(raw.get("ats"), dict) and not resume_dest.exists():
-            raw["ats"]["base_resume_path"] = str(resume_dest)
-        config_dest.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
-        created.append(str(config_dest))
-
-    if not resume_dest.exists() and example_resume.is_file():
-        resume_dest.write_text(example_resume.read_text(encoding="utf-8"), encoding="utf-8")
-        created.append(str(resume_dest))
-
-    return created

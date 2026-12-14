@@ -14,6 +14,7 @@ dependencies = []
 gemini = ["google-genai>=1.0.0"]
 
 [project.scripts]
+lja = "linkedin_job_alert.cli:main"
 linkedin-job-alert = "linkedin_job_alert.cli:main"
 
 [tool.setuptools.packages.find]

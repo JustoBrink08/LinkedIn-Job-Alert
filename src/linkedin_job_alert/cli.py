@@ -1,4 +1,4 @@
-"""Command-line interface for LinkedIn Job Alert."""
+"""Streamlined CLI for LinkedIn Job Alert."""
 
 from __future__ import annotations
 
@@ -9,51 +9,31 @@ import sys
 import time
 from pathlib import Path
 
-from .agent_reach_client import AgentReachClient, AgentReachError, client_from_config
+from .agent_reach_client import client_from_config
 from .ats_tailor import format_ats_report, read_resume_text, tailor_resume
-from .config import init_workspace, load_config
+from .config import load_config
 from .filters import filter_listings
 from .models import JobListing
-from .pipeline import STOP_ERROR_CODES, fetch_matching_24h_jobs, run_check_once
+from .pipeline import STOP_ERROR_CODES, CheckSummary, fetch_matching_24h_jobs, run_check_once
 from .state import StateStore
 
+_COMMANDS = frozenset({"run", "jobs", "tailor"})
 
-def _print_jobs_table(jobs: list[JobListing]) -> None:
+
+def _print_jobs(jobs: list[JobListing]) -> None:
     if not jobs:
-        print("No matching jobs posted within the configured window.")
+        print("No matching jobs posted within 24 hours.")
         return
-
     for idx, job in enumerate(jobs, start=1):
         age = job.posted_age_text or "recent"
         print(f"{idx}. {job.title} @ {job.company}")
-        print(f"   Location: {job.location} ({job.work_mode}) | Type: {job.job_type} | Posted: {age} | Match: {job.match_score}%")
-        print(f"   URL: {job.url}")
+        print(f"   {job.location} ({job.work_mode}) | {job.job_type} | {age} | Match: {job.match_score}%")
+        print(f"   {job.url}")
 
 
-def _cmd_init(args: argparse.Namespace) -> int:
-    created = init_workspace(config_dest=Path(args.config), resume_dest=Path(args.resume))
-    print("Created: " + ", ".join(created) if created else "Workspace already initialized (config and resume exist).")
-
-    try:
-        print("\nAgentReach status:")
-        print(AgentReachClient().doctor())
-    except AgentReachError as exc:
-        print(f"\nAgentReach check warning: {exc}", file=sys.stderr)
-    return 0
-
-
-def _cmd_check(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
-    if args.include_unknown_age:
-        cfg.filters.include_unknown_age = True
-    if args.backend:
-        for s in cfg.searches:
-            s.backend = args.backend
-
-    summary = run_check_once(cfg, dry_run=args.dry_run, tailor_resumes=not args.no_tailor)
-
-    if args.json:
-        payload = {
+def _print_check_summary(summary: CheckSummary, max_age_hours: float, *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps({
             "fetched_count": summary.fetched_count,
             "matched_24h_count": len(summary.matched_24h_jobs),
             "new_count": len(summary.new_jobs),
@@ -73,63 +53,40 @@ def _cmd_check(args: argparse.Namespace) -> int:
             },
             "notifications": summary.notification_results,
             "errors": summary.errors,
-        }
-        print(json.dumps(payload, indent=2))
-    else:
-        alert_label = f"{len(summary.new_jobs)}" + (" (suppressed on first run)" if summary.first_run_suppressed else "")
-        print(
-            f"Fetched {summary.fetched_count} listing(s) | "
-            f"Matched (<= {cfg.filters.max_age_hours}h): {len(summary.matched_24h_jobs)} | "
-            f"New alerts: {alert_label}"
-        )
-        _print_jobs_table(summary.matched_24h_jobs)
-        if summary.tailored_results:
-            print("\nTailored ATS Resumes:")
-            for res in summary.tailored_results.values():
-                print(
-                    f"  - {res.job_title} @ {res.company}: {res.output_dir} "
-                    f"(ATS match {res.match_score_before}% -> {res.match_score_after}%, "
-                    f"audit={'PASS' if res.audit.passed else 'CHECK'})"
-                )
-        if summary.errors:
-            print("\nWarnings/Errors:", file=sys.stderr)
-            for err in summary.errors:
-                print(f"  - {err}", file=sys.stderr)
+        }, indent=2))
+        return
 
-    return 1 if (summary.errors and not summary.matched_24h_jobs) else 0
+    alert_label = f"{len(summary.new_jobs)}" + (" (suppressed on first run)" if summary.first_run_suppressed else "")
+    print(
+        f"Fetched {summary.fetched_count} | "
+        f"Matched (<= {max_age_hours:g}h): {len(summary.matched_24h_jobs)} | "
+        f"New alerts: {alert_label}"
+    )
+    _print_jobs(summary.matched_24h_jobs)
+    if summary.tailored_results:
+        print("\nTailored ATS Resumes:")
+        for res in summary.tailored_results.values():
+            print(
+                f"  - {res.job_title} @ {res.company}: {res.output_dir} "
+                f"(ATS match {res.match_score_before}% -> {res.match_score_after}%, "
+                f"audit={'PASS' if res.audit.passed else 'CHECK'})"
+            )
+    for err in summary.errors:
+        print(f"Warning: {err}", file=sys.stderr)
 
 
-def _cmd_list_24h(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
-    if args.include_unknown_age:
-        cfg.filters.include_unknown_age = True
+def _cmd_run(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config, auto_init=True)
+    if not args.watch:
+        summary = run_check_once(cfg, dry_run=args.dry_run)
+        _print_check_summary(summary, cfg.filters.max_age_hours, as_json=args.json)
+        return 1 if (summary.errors and not summary.matched_24h_jobs) else 0
 
-    if args.refresh:
-        _, jobs, errors, _ = fetch_matching_24h_jobs(cfg, client_from_config(cfg))
-        label = "Live"
-    else:
-        cached = StateStore(cfg.db_path).get_recent_24h_jobs(max_age_hours=cfg.filters.max_age_hours)
-        jobs = filter_listings(cached, cfg.filters)
-        errors = []
-        label = "Cached"
-
-    if args.json:
-        print(json.dumps([dataclasses.asdict(j) for j in jobs], indent=2))
-    else:
-        print(f"{label} 24h matching listings ({len(jobs)}):")
-        _print_jobs_table(jobs)
-        for err in errors:
-            print(f"Warning: {err}", file=sys.stderr)
-    return 0
-
-
-def _cmd_watch(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
-    interval = args.interval if args.interval is not None else cfg.poll_interval_seconds
+    interval = args.every if args.every is not None else cfg.poll_interval_seconds
     print(f"Watching LinkedIn every {interval}s via AgentReach (Ctrl+C to stop)...")
     try:
         while True:
-            summary = run_check_once(cfg)
+            summary = run_check_once(cfg, dry_run=args.dry_run)
             print(
                 f"[poll] fetched={summary.fetched_count} "
                 f"matched_24h={len(summary.matched_24h_jobs)} "
@@ -146,35 +103,54 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_jobs(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config, auto_init=True)
+    if args.live:
+        _, jobs, errors, _ = fetch_matching_24h_jobs(cfg, client_from_config(cfg))
+        label = "Live"
+    else:
+        cached = StateStore(cfg.db_path).get_recent_24h_jobs(max_age_hours=cfg.filters.max_age_hours)
+        jobs = filter_listings(cached, cfg.filters)
+        errors = []
+        label = "Cached"
+
+    if args.json:
+        print(json.dumps([dataclasses.asdict(j) for j in jobs], indent=2))
+    else:
+        print(f"{label} 24h matching listings ({len(jobs)}):")
+        _print_jobs(jobs)
+        for err in errors:
+            print(f"Warning: {err}", file=sys.stderr)
+    return 0
+
+
 def _cmd_tailor(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config) if Path(args.config).is_file() else load_config("config.example.json")
+    cfg = load_config(args.config, auto_init=True)
     if args.resume:
         cfg.ats.base_resume_path = args.resume
-    if args.out_dir:
-        cfg.ats.output_dir = args.out_dir
     if args.mode:
         cfg.ats.mode = args.mode
 
     base_resume = read_resume_text(cfg.ats.base_resume_path)
-
-    if args.url:
-        job = client_from_config(cfg).read_linkedin_job(args.url, backend=args.backend or "auto")
+    target = args.target.strip()
+    if target.startswith(("http://", "https://")):
+        job = client_from_config(cfg).read_linkedin_job(target, backend=cfg.agent_reach.backend)
         if job is None:
-            print(f"Could not read job from {args.url}", file=sys.stderr)
+            print(f"Could not read job from {target}", file=sys.stderr)
             return 1
-    elif args.jd_file:
-        jd_text = Path(args.jd_file).read_text(encoding="utf-8")
+    else:
+        jd_path = Path(target)
+        if not jd_path.is_file():
+            print(f"Target must be a LinkedIn job URL or an existing file: {target}", file=sys.stderr)
+            return 2
         job = JobListing(
             job_id="custom",
-            title=args.title or "Target Role",
-            company=args.company or "Target Company",
-            location=args.location or "Unspecified",
+            title=jd_path.stem.replace("-", " ").replace("_", " ").title(),
+            company="Target Company",
+            location="Unspecified",
             url="",
-            description=jd_text,
+            description=jd_path.read_text(encoding="utf-8"),
         )
-    else:
-        print("Provide either --url <linkedin-job-url> or --jd-file <path>.", file=sys.stderr)
-        return 2
 
     result = tailor_resume(base_resume, job, cfg.ats, write_files=True)
     print(format_ats_report(result, job))
@@ -184,70 +160,52 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_status(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
-    stats = StateStore(cfg.db_path).get_stats()
-    print("Database stats:", json.dumps(stats, indent=2))
-    print("\nConfigured search profiles:")
-    for sp in cfg.searches:
-        print(f"  - {sp.name}: query={sp.query!r}, location={sp.location!r}, limit={sp.limit}, backend={sp.backend}")
-    try:
-        print("\nAgentReach doctor:")
-        print(client_from_config(cfg).doctor())
-    except AgentReachError as exc:
-        print(f"\nAgentReach warning: {exc}", file=sys.stderr)
-    return 0
+def _normalize_argv(argv: list[str]) -> list[str]:
+    """Default to `run` when the user invokes the CLI with no subcommand."""
+    if any(tok in {"-h", "--help"} for tok in argv):
+        return argv
+
+    insert_at = 0
+    if len(argv) >= 2 and argv[0] == "--config":
+        insert_at = 2
+    elif argv and argv[0].startswith("--config="):
+        insert_at = 1
+
+    if insert_at < len(argv) and argv[insert_at] in _COMMANDS:
+        return argv
+    return [*argv[:insert_at], "run", *argv[insert_at:]]
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="linkedin-job-alert",
-        description="LinkedIn 24h internship/job alert & ATS resume tailor powered by AgentReach.",
+        prog="lja",
+        description="LinkedIn 24h job alerts & ATS resume tailor (powered by AgentReach). Defaults to `run`.",
     )
-    parser.add_argument("--config", default="config.json", help="Path to JSON config file (default: config.json)")
+    parser.add_argument("--config", default="config.json", help="Config file path (default: config.json)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="Create starter config.json and resume.md")
-    p_init.add_argument("--resume", default="resume.md", help="Destination path for starter resume")
-    p_init.set_defaults(func=_cmd_init)
+    p_run = sub.add_parser("run", help="Check <=24h jobs, notify, and tailor resumes (default)")
+    p_run.add_argument("--watch", action="store_true", help="Keep polling continuously on an interval")
+    p_run.add_argument("--every", type=int, help="Polling interval in seconds when --watch is set")
+    p_run.add_argument("--dry-run", action="store_true", help="Preview without saving state or sending alerts")
+    p_run.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_run.set_defaults(func=_cmd_run)
 
-    p_check = sub.add_parser("check", help="Run one check for <=24h jobs, notify, and tailor resumes")
-    p_check.add_argument("--dry-run", action="store_true", help="Do not write DB, tailored files, or send notifications")
-    p_check.add_argument("--no-tailor", action="store_true", help="Skip automatic ATS resume tailoring")
-    p_check.add_argument("--include-unknown-age", action="store_true", help="Include listings whose timestamp is unavailable")
-    p_check.add_argument("--backend", choices=["auto", "opencli", "public-web"], help="Override AgentReach backend")
-    p_check.add_argument("--json", action="store_true", help="Emit JSON output")
-    p_check.set_defaults(func=_cmd_check)
+    p_jobs = sub.add_parser("jobs", help="Show all matching jobs posted within 24 hours")
+    p_jobs.add_argument("--live", action="store_true", help="Query AgentReach live instead of cached results")
+    p_jobs.add_argument("--json", action="store_true", help="Emit JSON output")
+    p_jobs.set_defaults(func=_cmd_jobs)
 
-    p_list = sub.add_parser("list-24h", help="Show all matching jobs posted within 24 hours")
-    p_list.add_argument("--refresh", action="store_true", help="Query AgentReach live instead of reading cached DB")
-    p_list.add_argument("--include-unknown-age", action="store_true", help="Include listings with unknown posting time")
-    p_list.add_argument("--json", action="store_true", help="Emit JSON output")
-    p_list.set_defaults(func=_cmd_list_24h)
-
-    p_watch = sub.add_parser("watch", help="Continuously poll LinkedIn for new matching jobs")
-    p_watch.add_argument("--interval", type=int, help="Polling interval in seconds")
-    p_watch.set_defaults(func=_cmd_watch)
-
-    p_tailor = sub.add_parser("tailor", help="Tailor resume for a specific LinkedIn job URL or JD file")
-    p_tailor.add_argument("--url", help="LinkedIn job URL (fetched via `agent-reach linkedin read`)")
-    p_tailor.add_argument("--jd-file", help="Path to a local job description text/markdown file")
-    p_tailor.add_argument("--title", help="Job title (used with --jd-file)")
-    p_tailor.add_argument("--company", help="Company name (used with --jd-file)")
-    p_tailor.add_argument("--location", help="Job location (used with --jd-file)")
-    p_tailor.add_argument("--resume", help="Path to base resume (.md, .txt)")
-    p_tailor.add_argument("--out-dir", help="Output directory for tailored resume files")
+    p_tailor = sub.add_parser("tailor", help="Tailor your resume for a LinkedIn job URL or local JD file")
+    p_tailor.add_argument("target", help="LinkedIn job URL or path to a local job description file")
+    p_tailor.add_argument("--resume", help="Override base resume path (.md or .txt)")
     p_tailor.add_argument("--mode", choices=["auto", "gemini", "deterministic"], help="Tailoring mode")
-    p_tailor.add_argument("--backend", choices=["auto", "opencli", "public-web"], help="AgentReach backend")
     p_tailor.set_defaults(func=_cmd_tailor)
-
-    p_status = sub.add_parser("status", help="Show AgentReach readiness, search config, and DB stats")
-    p_status.set_defaults(func=_cmd_status)
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(_normalize_argv(raw_argv))
     return args.func(args)

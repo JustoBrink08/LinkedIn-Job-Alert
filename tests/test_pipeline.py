@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from linkedin_job_alert.cli import _cmd_list_24h, _cmd_watch
+from linkedin_job_alert.cli import _cmd_jobs, _cmd_run, _normalize_argv, main
 from linkedin_job_alert.models import (
     AgentReachConfig,
     AppConfig,
@@ -82,7 +83,6 @@ class PipelineAndStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
             cfg = self._base_config(tmp, resume_path)
-            # Search snippet has NO timestamp (age_hours=None), rescued by read_linkedin_job!
             job = JobListing(
                 job_id="777888",
                 title="Software Engineer Intern",
@@ -110,7 +110,6 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertIn("777888", summary1.tailored_results)
             self.assertTrue((tmp / "alerts" / "latest_24h.md").is_file())
 
-            # Second run: same job is still in 24h list, but NOT re-notified.
             summary2 = run_check_once(cfg, client=fake_client, store=store, now=now)
             self.assertEqual(len(summary2.matched_24h_jobs), 1)
             self.assertEqual(len(summary2.new_jobs), 0)
@@ -137,7 +136,7 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertTrue(summary.first_run_suppressed)
             self.assertEqual(summary.new_jobs, [])
 
-    def test_cached_list_24h_reapplies_changed_filters(self) -> None:
+    def test_cached_jobs_command_reapplies_changed_filters(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
             cfg_path = tmp / "config.json"
@@ -163,9 +162,9 @@ class PipelineAndStateTests(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            args = SimpleNamespace(config=str(cfg_path), include_unknown_age=False, refresh=False, json=True)
+            args = SimpleNamespace(config=str(cfg_path), live=False, json=True)
             with patch("builtins.print") as mock_print:
-                rc = _cmd_list_24h(args)
+                rc = _cmd_jobs(args)
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(mock_print.call_args.args[0]), [])
 
@@ -173,11 +172,47 @@ class PipelineAndStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = Path(tmpdir) / "config.json"
             cfg_path.write_text(json.dumps({"searches": [{"name": "swe", "query": "SWE"}]}), encoding="utf-8")
-            args = SimpleNamespace(config=str(cfg_path), interval=1)
+            args = SimpleNamespace(config=str(cfg_path), watch=True, every=1, dry_run=False, json=False)
             fatal = CheckSummary(errors=["swe: [NEED_LOGIN] Login required"], fatal_error_code="NEED_LOGIN")
             with patch("linkedin_job_alert.cli.run_check_once", return_value=fatal):
-                rc = _cmd_watch(args)
+                rc = _cmd_run(args)
             self.assertEqual(rc, 1)
+
+    def test_cli_defaults_to_run_and_tailor_accepts_file_positional(self) -> None:
+        self.assertEqual(_normalize_argv([]), ["run"])
+        self.assertEqual(_normalize_argv(["--watch", "--every", "60"]), ["run", "--watch", "--every", "60"])
+        self.assertEqual(_normalize_argv(["--config", "c.json", "--dry-run"]), ["--config", "c.json", "run", "--dry-run"])
+        self.assertEqual(_normalize_argv(["jobs", "--live"]), ["jobs", "--live"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            resume_path = tmp / "resume.md"
+            resume_path.write_text("# Sam\nsam@example.com\n## Skills\nPostgres\n## Experience\nDev\n## Education\nBS\n")
+            jd_path = tmp / "backend_intern.txt"
+            jd_path.write_text("Looking for PostgreSQL and Python intern.")
+            cfg_path = tmp / "config.json"
+            cfg_path.write_text(json.dumps({
+                "ats": {
+                    "base_resume_path": str(resume_path),
+                    "output_dir": str(tmp / "out"),
+                    "mode": "deterministic",
+                }
+            }))
+            rc = main(["--config", str(cfg_path), "tailor", str(jd_path)])
+            self.assertEqual(rc, 0)
+            self.assertTrue((tmp / "out").exists())
+
+    def test_auto_init_creates_config_on_first_default_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmpdir)
+                with patch("linkedin_job_alert.cli.run_check_once", return_value=CheckSummary()):
+                    rc = main(["--dry-run"])
+                self.assertEqual(rc, 0)
+                self.assertTrue(Path("config.json").is_file())
+            finally:
+                os.chdir(old_cwd)
 
     def test_macos_notification_invokes_osascript(self) -> None:
         with patch("linkedin_job_alert.notifier.sys.platform", "darwin"), patch(
