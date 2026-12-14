@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LinkedIn Job Alert local runtime & user data
+config.json
+resume.md
+data/
+alerts/
+tailored_resumes/
+

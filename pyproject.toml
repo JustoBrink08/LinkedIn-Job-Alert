@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "linkedin-job-alert"
+version = "0.1.0"
+description = "LinkedIn 24-hour internship & job alert monitor powered by AgentReach and ATS resume tailoring."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0.0"]
+docx = ["python-docx>=1.1.0"]
+all = ["google-genai>=1.0.0", "python-docx>=1.1.0"]
+
+[project.scripts]
+linkedin-job-alert = "linkedin_job_alert.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
