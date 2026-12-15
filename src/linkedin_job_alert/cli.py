@@ -94,9 +94,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 f"matched_24h={len(summary.matched_24h_jobs)} "
                 f"new={len(summary.new_jobs)}"
             )
-            for err in summary.errors:
-                print(f"[warn] {err}", file=sys.stderr)
-            if summary.fatal_error_code in STOP_ERROR_CODES:
+            for msg in (*summary.warnings, *summary.errors):
+                print(f"[warn] {msg}", file=sys.stderr)
+            if summary.fatal_error_code in STOP_ERROR_CODES or summary.fatal_error_code == "DISCORD_AUTH":
                 print(f"Stopping watch due to `{summary.fatal_error_code}`. Resolve and re-run.", file=sys.stderr)
                 return 1
             time.sleep(interval)

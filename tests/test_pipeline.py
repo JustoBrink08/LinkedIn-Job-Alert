@@ -1,8 +1,10 @@
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from linkedin_job_alert.agent_reach_client import AgentReachClient, AgentReachError
 from linkedin_job_alert.cli import _cmd_jobs, _cmd_run, _normalize_argv, main
+from linkedin_job_alert.config import load_config
 from linkedin_job_alert.models import (
     AgentReachConfig,
     AppConfig,
@@ -353,23 +356,24 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertEqual(rl_client.read_calls, 1)
             self.assertEqual(summary.fatal_error_code, "RATE_LIMITED")
 
-    def test_discord_bot_notification_chunks_embeds_and_warns_when_token_missing(self) -> None:
+    def test_discord_bot_notification_chunks_5_clamps_retries_429_and_surfaces_403(self) -> None:
         jobs = [
             JobListing(
                 job_id=str(i),
                 title=f"SWE Intern {i}",
                 company="Acme",
-                location="Remote",
+                location="X" * 1500 if i == 0 else "Remote",
                 url=f"https://www.linkedin.com/jobs/view/{i}",
                 posted_age_text="1h ago",
                 job_type="internship",
                 work_mode="remote",
                 match_score=90.0,
             )
-            for i in range(12)
+            for i in range(7)
         ]
 
         captured_bodies = []
+        attempts = {"count": 0}
 
         class _FakeResp:
             status = 200
@@ -377,21 +381,34 @@ class PipelineAndStateTests(unittest.TestCase):
             def __exit__(self, *args): return False
 
         def _fake_urlopen(req, timeout=15):
+            attempts["count"] += 1
             self.assertEqual(req.get_header("Authorization"), "Bot test-secret-token")
             self.assertIn("/channels/123456/messages", req.full_url)
+            if attempts["count"] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    429,
+                    "Too Many Requests",
+                    {"Retry-After": "0.1"},
+                    io.BytesIO(b'{"message": "You are being rate limited.", "retry_after": 0.1}'),
+                )
             captured_bodies.append(json.loads(req.data.decode("utf-8")))
             return _FakeResp()
 
-        with patch("linkedin_job_alert.notifier.urllib.request.urlopen", side_effect=_fake_urlopen):
+        with patch("linkedin_job_alert.notifier.urllib.request.urlopen", side_effect=_fake_urlopen), patch(
+            "linkedin_job_alert.notifier.time.sleep"
+        ):
             ok = send_discord_bot_notification(
                 channel_id="123456",
                 bot_token="test-secret-token",
                 new_jobs=jobs,
+                chunk_delay_seconds=0.0,
             )
         self.assertTrue(ok)
         self.assertEqual(len(captured_bodies), 2)
-        self.assertEqual(len(captured_bodies[0]["embeds"]), 10)
+        self.assertEqual(len(captured_bodies[0]["embeds"]), 5)
         self.assertEqual(len(captured_bodies[1]["embeds"]), 2)
+        self.assertLessEqual(len(captured_bodies[0]["embeds"][0]["fields"][0]["value"]), 1024)
 
         with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {}, clear=True):
             cfg = NotificationConfig(
@@ -401,6 +418,50 @@ class PipelineAndStateTests(unittest.TestCase):
             )
             res = dispatch_notifications(new_jobs=jobs[:1], all_24h_jobs=jobs[:1], config=cfg)
             self.assertIn("DISCORD_BOT_TOKEN is not set", str(res["discord"]))
+            self.assertTrue(res.get("discord_permanent_error"))
+
+    def test_failed_discord_delivery_does_not_mark_notified_and_retries_next_run(self) -> None:
+        now = datetime(2026, 12, 14, 20, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            resume_path = tmp / "resume.md"
+            resume_path.write_text("# Sam\nsam@example.com\n## Skills\nPython\n## Experience\nA\n## Education\nB\n")
+            cfg = self._base_config(tmp, resume_path)
+            cfg.notifications.discord_channel_id = "999888"
+            job = JobListing(
+                job_id="42",
+                title="Software Engineer Intern",
+                company="Acme",
+                location="Remote",
+                url="https://www.linkedin.com/jobs/view/42",
+                posted_at="2026-12-14T19:00:00Z",
+                age_hours=1.0,
+                description="Python internship.",
+            )
+            store = StateStore(cfg.db_path)
+
+            # First run: token missing -> Discord fails -> job stays un-notified in DB, watch stops!
+            with patch.dict(os.environ, {}, clear=True):
+                s1 = run_check_once(cfg, client=_FakeClient([job]), store=store, now=now)
+            self.assertEqual(s1.fatal_error_code, "DISCORD_AUTH")
+            self.assertEqual(store.get_notified_jobs_map(), {})
+
+            # Watch stops on DISCORD_AUTH and prints warnings.
+            cfg_path = tmp / "config.json"
+            cfg_path.write_text(json.dumps({"searches": [{"name": "swe", "query": "SWE"}]}))
+            with patch("linkedin_job_alert.cli.run_check_once", return_value=s1):
+                rc = _cmd_run(SimpleNamespace(config=str(cfg_path), watch=True, every=1, dry_run=False, json=False))
+            self.assertEqual(rc, 1)
+
+            # Second run: token set via .env -> retries Discord delivery and marks notified!
+            (tmp / ".env").write_text("DISCORD_BOT_TOKEN=env-bot-token\n", encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=True):
+                load_config(cfg_path)
+                with patch("linkedin_job_alert.notifier.send_discord_bot_notification", return_value=True) as mock_send:
+                    s2 = run_check_once(cfg, client=_FakeClient([job]), store=store, now=now)
+                self.assertEqual(mock_send.call_args.kwargs["bot_token"], "env-bot-token")
+            self.assertEqual(len(s2.new_jobs), 1)
+            self.assertIn("42", store.get_notified_jobs_map())
 
 
 if __name__ == "__main__":

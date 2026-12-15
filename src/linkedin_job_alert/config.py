@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,25 @@ def ensure_default_workspace(
     print(f"First-run setup created {', '.join(created)} (edit them to customize searches & resume).", file=sys.stderr)
 
 
+def _load_dotenv(dotenv_path: Path) -> None:
+    """Load KEY=VALUE pairs from .env without overriding existing environment variables."""
+    if not dotenv_path.is_file():
+        return
+    for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, val)
+
+
 def load_config(path: str | Path, *, auto_init: bool = False) -> AppConfig:
     """Load and validate an AppConfig from a JSON file."""
     config_path = Path(path)
@@ -93,6 +113,10 @@ def load_config(path: str | Path, *, auto_init: bool = False) -> AppConfig:
         ensure_default_workspace(config_path)
     if not config_path.is_file():
         raise FileNotFoundError(f"Config file not found: {config_path}")
+
+    _load_dotenv(config_path.resolve().parent / ".env")
+    if Path.cwd() / ".env" != config_path.resolve().parent / ".env":
+        _load_dotenv(Path.cwd() / ".env")
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):

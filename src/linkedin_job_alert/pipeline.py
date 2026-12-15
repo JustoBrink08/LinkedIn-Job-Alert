@@ -165,6 +165,7 @@ def run_check_once(
             summary.warnings.append(f"Base resume not found at `{resume_path}`; skipped ATS tailoring.")
 
     unnotified_jobs: list[JobListing] = []
+    tailored_dirs: dict[str, str | None] = {}
     for job in matched_jobs:
         already_notified = job.job_id in notified_map
         if not dry_run:
@@ -182,8 +183,7 @@ def run_check_once(
                 )
                 summary.tailored_results[job.job_id] = tailor_res
                 tailored_dir = tailor_res.output_dir
-            if not dry_run:
-                store.mark_notified(job.job_id, tailored_dir=tailored_dir)
+            tailored_dirs[job.job_id] = tailored_dir
 
     should_notify = bool(unnotified_jobs) and (had_prior_jobs or config.notifications.notify_on_first_run)
     summary.new_jobs = unnotified_jobs if should_notify else []
@@ -199,5 +199,19 @@ def run_check_once(
         discord_res = summary.notification_results.get("discord")
         if isinstance(discord_res, str) and discord_res.startswith("error:"):
             summary.warnings.append(f"Discord notification failed ({discord_res})")
+            if summary.notification_results.get("discord_permanent_error") and not summary.fatal_error_code:
+                summary.fatal_error_code = "DISCORD_AUTH"
+        elif isinstance(discord_res, str) and discord_res.startswith("skipped:"):
+            summary.warnings.append(f"Discord alerts disabled ({discord_res})")
+
+        # Only mark jobs notified after delivery succeeds (or when Discord is intentionally suppressed/unconfigured).
+        if not should_notify or not config.notifications.discord_channel_id:
+            ids_to_mark = [j.job_id for j in unnotified_jobs]
+        else:
+            delivered = summary.notification_results.get("discord_delivered_ids")
+            ids_to_mark = list(delivered) if isinstance(delivered, list) else []
+
+        for job_id in ids_to_mark:
+            store.mark_notified(job_id, tailored_dir=tailored_dirs.get(job_id))
 
     return summary

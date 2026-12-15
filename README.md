@@ -55,9 +55,11 @@ On the very first run from any directory, `lja` automatically creates `config.js
 
 1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications), copy its **Bot Token**, and invite it to your server with **Send Messages** & **Embed Links** permissions.
 2. Enable Developer Mode in Discord, right-click your target channel → **Copy Channel ID**, and set `"discord_channel_id"` in `config.json`.
-3. Export your bot token in your shell before running `lja`:
+3. Export your bot token in your shell or add it to a local `.env` file (automatically loaded by `lja` for background/scheduled runs):
    ```bash
    export DISCORD_BOT_TOKEN="your-bot-token-here"
+   # Or in .env:
+   # DISCORD_BOT_TOKEN=your-bot-token-here
    ```
 
 ### 4. Connect AgentReach to LinkedIn (Recommended for Live 24h Feeds)
