@@ -7,7 +7,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-0A66C2?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![AgentReach](https://img.shields.io/badge/AgentReach-LinkedIn-004182?style=for-the-badge)](https://github.com/Panniantong/Agent-Reach)
 [![Discord Bot](https://img.shields.io/badge/Alerts-Discord%20Bot-057642?style=for-the-badge)](#how-to-use)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-27%20Passing-057642?style=for-the-badge)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-30%20Passing-057642?style=for-the-badge)](tests/)
 
 **Get Discord alerts for LinkedIn internships & jobs posted in the last 24 hours, filter by role, and auto-tailor an ATS resume for each match.**
 

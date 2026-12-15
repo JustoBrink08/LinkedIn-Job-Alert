@@ -30,6 +30,29 @@ def _split_csv(value: str) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+def _modal_input(
+    custom_id: str,
+    label: str,
+    *,
+    value: str = "",
+    style: int = 1,
+    required: bool = False,
+    placeholder: str | None = None,
+) -> dict:
+    comp: dict = {
+        "type": 4,
+        "custom_id": custom_id,
+        "label": label,
+        "style": style,
+        "required": required,
+    }
+    if value.strip():
+        comp["value"] = value[:4000]
+    if placeholder:
+        comp["placeholder"] = placeholder
+    return {"type": 1, "components": [comp]}
+
+
 def _modal_values(data: dict) -> dict[str, str]:
     values: dict[str, str] = {}
     for row in data.get("components") or []:
@@ -143,6 +166,13 @@ class DiscordBotRunner:
         job = store.get_job_by_id(job_id)
         if job is None:
             return f"Job `{job_id}` was not found in the local cache. Run **Check Now** first.", []
+
+        cached_dir = store.get_tailored_dir(job_id)
+        if cached_dir:
+            existing = [Path(cached_dir) / name for name in ("resume_ats.md", "resume_ats.txt", "ats_report.md")]
+            if all(p.is_file() for p in existing):
+                return f"**{job.title} @ {job.company}**\nUsing cached tailored ATS resume files:", [str(p) for p in existing]
+
         if job.url and len(job.description) < 300:
             try:
                 full = client_from_config(cfg).read_linkedin_job(job.url, backend=cfg.agent_reach.backend)
@@ -152,6 +182,8 @@ class DiscordBotRunner:
                 pass
         base_resume = read_resume_text(cfg.ats.base_resume_path)
         res = tailor_resume(base_resume, job, cfg.ats, write_files=True)
+        if res.output_dir:
+            store.mark_notified(job.job_id, tailored_dir=res.output_dir)
         msg = (
             f"**{job.title} @ {job.company}**\n"
             f"ATS Match: **{res.match_score_before}% → {res.match_score_after}%** "
@@ -235,11 +267,11 @@ class DiscordBotRunner:
                         "custom_id": "lja:filters_submit",
                         "title": "Customize Search & Filters",
                         "components": [
-                            {"type": 1, "components": [{"type": 4, "custom_id": "query", "label": "Job Search Query", "style": 1, "required": True, "value": s0.query if s0 else "Software Engineer Intern"}]},
-                            {"type": 1, "components": [{"type": 4, "custom_id": "location", "label": "Location", "style": 1, "required": False, "value": s0.location if s0 else ""}]},
-                            {"type": 1, "components": [{"type": 4, "custom_id": "job_types", "label": "Job Types (comma-separated)", "style": 1, "required": False, "value": ", ".join(cfg.filters.job_types), "placeholder": "internship, full_time, part_time, contract"}]},
-                            {"type": 1, "components": [{"type": 4, "custom_id": "work_modes", "label": "Work Modes (comma-separated)", "style": 1, "required": False, "value": ", ".join(cfg.filters.work_modes), "placeholder": "remote, hybrid, onsite"}]},
-                            {"type": 1, "components": [{"type": 4, "custom_id": "any_keywords", "label": "Keywords (comma-separated)", "style": 1, "required": False, "value": ", ".join(cfg.filters.any_keywords)}]},
+                            _modal_input("query", "Job Search Query", value=s0.query if s0 else "Software Engineer Intern", required=True),
+                            _modal_input("location", "Location", value=s0.location if s0 else ""),
+                            _modal_input("job_types", "Job Types (comma-separated)", value=", ".join(cfg.filters.job_types), placeholder="internship, full_time, part_time, contract"),
+                            _modal_input("work_modes", "Work Modes (comma-separated)", value=", ".join(cfg.filters.work_modes), placeholder="remote, hybrid, onsite"),
+                            _modal_input("any_keywords", "Keywords (comma-separated)", value=", ".join(cfg.filters.any_keywords)),
                         ],
                     },
                 })
@@ -326,6 +358,12 @@ class DiscordBotRunner:
                 except Exception as exc:
                     await self._edit_original(app_id, itoken, {"content": f"Error: {exc}"})
 
+    async def _safe_handle_interaction(self, interaction: dict) -> None:
+        try:
+            await self.handle_interaction(interaction)
+        except Exception as exc:
+            print(f"[bot interaction error] {exc}", file=sys.stderr)
+
     async def run_forever(self) -> None:
         try:
             import websockets  # type: ignore
@@ -349,10 +387,12 @@ class DiscordBotRunner:
         last_seq: int | None = None
 
         while True:
+            invalid_session = False
             try:
                 async with websockets.connect(gw_url, max_size=4 * 1024 * 1024) as ws:
                     hello = json.loads(await ws.recv())
                     hb_interval = float(hello["d"]["heartbeat_interval"]) / 1000.0
+                    ack_received = True
                     await ws.send(json.dumps({
                         "op": 2,
                         "d": {
@@ -363,8 +403,13 @@ class DiscordBotRunner:
                     }))
 
                     async def _heartbeat() -> None:
+                        nonlocal ack_received
                         while True:
                             await asyncio.sleep(hb_interval)
+                            if not ack_received:
+                                await ws.close()
+                                return
+                            ack_received = False
                             await ws.send(json.dumps({"op": 1, "d": last_seq}))
 
                     hb_task = asyncio.create_task(_heartbeat())
@@ -376,7 +421,12 @@ class DiscordBotRunner:
                             op = event.get("op")
                             if op == 1:
                                 await ws.send(json.dumps({"op": 1, "d": last_seq}))
-                            elif op in {7, 9}:
+                            elif op == 11:
+                                ack_received = True
+                            elif op == 7:
+                                break
+                            elif op == 9:
+                                invalid_session = True
                                 break
                             elif op == 0:
                                 ev_type = event.get("t")
@@ -393,9 +443,12 @@ class DiscordBotRunner:
                                         self._panel_posted = True
                                     self._ensure_watch_task()
                                 elif ev_type == "INTERACTION_CREATE":
-                                    asyncio.create_task(self.handle_interaction(event["d"]))
+                                    asyncio.create_task(self._safe_handle_interaction(event["d"]))
                     finally:
                         hb_task.cancel()
+                        await asyncio.gather(hb_task, return_exceptions=True)
+                if invalid_session:
+                    await asyncio.sleep(2)
             except asyncio.CancelledError:
                 raise
             except DiscordDeliveryError as exc:

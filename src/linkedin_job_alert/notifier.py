@@ -188,23 +188,29 @@ def discord_multipart_request(
     bot_token: str | None = None,
 ) -> dict:
     """Upload files alongside a JSON payload using multipart/form-data."""
-    boundary = f"----LjaBoundary{uuid.uuid4().hex}"
-    chunks: list[bytes] = []
+    existing_files = [Path(fpath) for fpath in file_paths if Path(fpath).is_file()]
+    body_payload = dict(payload)
+    if existing_files:
+        body_payload["attachments"] = [
+            {"id": idx, "filename": p.name} for idx, p in enumerate(existing_files)
+        ]
 
-    chunks.append(
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="payload_json"\r\n'
-        f"Content-Type: application/json\r\n\r\n"
-        f"{json.dumps(payload)}\r\n".encode("utf-8")
-    )
-    for idx, fpath in enumerate(file_paths):
-        p = Path(fpath)
-        if not p.is_file():
-            continue
-        chunks.append(
+    boundary = f"----LjaBoundary{uuid.uuid4().hex}"
+    chunks: list[bytes] = [
+        (
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="files[{idx}]"; filename="{p.name}"\r\n'
-            f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode("utf-8")
+            f'Content-Disposition: form-data; name="payload_json"\r\n'
+            f"Content-Type: application/json\r\n\r\n"
+            f"{json.dumps(body_payload)}\r\n"
+        ).encode("utf-8")
+    ]
+    for idx, p in enumerate(existing_files):
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="files[{idx}]"; filename="{p.name}"\r\n'
+                f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            ).encode("utf-8")
             + p.read_bytes()
             + b"\r\n"
         )
@@ -223,6 +229,8 @@ def discord_multipart_request(
         finally:
             exc.close()
         raise DiscordDeliveryError(msg, permanent=exc.code in {400, 401, 403, 404}) from exc
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        raise DiscordDeliveryError(str(exc)) from exc
 
 
 def send_discord_bot_notification(

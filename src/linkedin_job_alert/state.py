@@ -183,6 +183,12 @@ class StateStore:
             row = conn.execute("SELECT * FROM seen_jobs WHERE job_id = ?", (job_id,)).fetchone()
         return self._row_to_listing(row, now=now) if row else None
 
+    def get_tailored_dir(self, job_id: str) -> str | None:
+        """Return saved tailored_dir for a job_id if present."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT tailored_dir FROM seen_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return str(row["tailored_dir"]) if row and row["tailored_dir"] else None
+
     def get_notified_jobs_map(self) -> dict[str, JobListing]:
         """Return all previously notified jobs keyed by job_id in one query."""
         now = datetime.now(timezone.utc).replace(microsecond=0)
