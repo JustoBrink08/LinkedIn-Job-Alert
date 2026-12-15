@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -138,7 +139,7 @@ def send_discord_bot_notification(
                 delivered_ids=delivered_ids,
                 permanent=exc.permanent,
             ) from exc
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise DiscordDeliveryError(str(exc), delivered_ids=delivered_ids) from exc
 
         delivered_ids.extend(j.job_id for j in chunk)

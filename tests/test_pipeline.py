@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import os
@@ -420,6 +421,31 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertIn("DISCORD_BOT_TOKEN is not set", str(res["discord"]))
             self.assertTrue(res.get("discord_permanent_error"))
 
+            # HTTP 403 surfaces Discord JSON message and sets discord_permanent_error=True
+            err_403 = urllib.error.HTTPError(
+                "https://discord.com/api/v10/channels/123456/messages",
+                403,
+                "Forbidden",
+                {},
+                io.BytesIO(b'{"message": "Missing Access"}'),
+            )
+            with patch.dict(os.environ, {"DISCORD_BOT_TOKEN": "tok"}), patch(
+                "linkedin_job_alert.notifier.urllib.request.urlopen",
+                side_effect=err_403,
+            ):
+                res403 = dispatch_notifications(new_jobs=jobs[:1], all_24h_jobs=jobs[:1], config=cfg)
+            self.assertIn("Missing Access", str(res403["discord"]))
+            self.assertTrue(res403.get("discord_permanent_error"))
+
+            # Transient HTTPException (e.g. RemoteDisconnected) does not crash or mark permanent
+            with patch.dict(os.environ, {"DISCORD_BOT_TOKEN": "tok"}), patch(
+                "linkedin_job_alert.notifier.urllib.request.urlopen",
+                side_effect=http.client.RemoteDisconnected("closed"),
+            ):
+                res_drop = dispatch_notifications(new_jobs=jobs[:1], all_24h_jobs=jobs[:1], config=cfg)
+            self.assertIn("error:", str(res_drop["discord"]))
+            self.assertFalse(res_drop.get("discord_permanent_error", False))
+
     def test_failed_discord_delivery_does_not_mark_notified_and_retries_next_run(self) -> None:
         now = datetime(2026, 12, 14, 20, 0, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -446,10 +472,11 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertEqual(s1.fatal_error_code, "DISCORD_AUTH")
             self.assertEqual(store.get_notified_jobs_map(), {})
 
-            # Watch stops on DISCORD_AUTH and prints warnings.
+            # One-shot CLI exits 1 on DISCORD_AUTH; watch also stops on DISCORD_AUTH.
             cfg_path = tmp / "config.json"
             cfg_path.write_text(json.dumps({"searches": [{"name": "swe", "query": "SWE"}]}))
             with patch("linkedin_job_alert.cli.run_check_once", return_value=s1):
+                self.assertEqual(main(["--config", str(cfg_path)]), 1)
                 rc = _cmd_run(SimpleNamespace(config=str(cfg_path), watch=True, every=1, dry_run=False, json=False))
             self.assertEqual(rc, 1)
 

@@ -82,7 +82,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if not args.watch:
         summary = run_check_once(cfg, dry_run=args.dry_run)
         _print_check_summary(summary, cfg.filters.max_age_hours, as_json=args.json)
-        return 1 if (summary.errors and not summary.matched_24h_jobs) else 0
+        return 1 if (summary.fatal_error_code == "DISCORD_AUTH" or (summary.errors and not summary.matched_24h_jobs)) else 0
 
     interval = args.every if args.every is not None else cfg.poll_interval_seconds
     print(f"Watching LinkedIn every {interval}s via AgentReach (Ctrl+C to stop)...")
