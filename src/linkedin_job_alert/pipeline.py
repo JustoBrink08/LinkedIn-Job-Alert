@@ -196,5 +196,8 @@ def run_check_once(
             config=config.notifications,
             tailored_map=summary.tailored_results,
         )
+        discord_res = summary.notification_results.get("discord")
+        if isinstance(discord_res, str) and discord_res.startswith("error:"):
+            summary.warnings.append(f"Discord notification failed ({discord_res})")
 
     return summary

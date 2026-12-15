@@ -21,7 +21,7 @@ from linkedin_job_alert.models import (
     NotificationConfig,
     SearchProfile,
 )
-from linkedin_job_alert.notifier import send_macos_notification
+from linkedin_job_alert.notifier import dispatch_notifications, send_discord_bot_notification
 from linkedin_job_alert.pipeline import CheckSummary, run_check_once
 from linkedin_job_alert.state import StateStore
 
@@ -66,7 +66,6 @@ class PipelineAndStateTests(unittest.TestCase):
                 any_keywords=["Python"],
             ),
             notifications=NotificationConfig(
-                macos_notification=False,
                 digest_path=str(tmp / "alerts" / "latest_24h.md"),
                 notify_on_first_run=notify_on_first_run,
             ),
@@ -268,7 +267,7 @@ class PipelineAndStateTests(unittest.TestCase):
                 "filters": {"max_age_hours": 24, "job_types": ["internship"]},
                 "ats": {"base_resume_path": str(tmp / "missing_resume.md"), "auto_tailor_new_jobs": True},
                 "state": {"db_path": str(tmp / "jobs.db")},
-                "notifications": {"macos_notification": False, "digest_path": str(tmp / "digest.md")},
+                "notifications": {"digest_path": str(tmp / "digest.md")},
             }))
             with patch("linkedin_job_alert.cli.run_check_once", wraps=run_check_once), patch(
                 "linkedin_job_alert.pipeline.client_from_config", return_value=_FakeClient([])
@@ -354,14 +353,54 @@ class PipelineAndStateTests(unittest.TestCase):
             self.assertEqual(rl_client.read_calls, 1)
             self.assertEqual(summary.fatal_error_code, "RATE_LIMITED")
 
-    def test_macos_notification_invokes_osascript(self) -> None:
-        with patch("linkedin_job_alert.notifier.sys.platform", "darwin"), patch(
-            "linkedin_job_alert.notifier.subprocess.run",
-            return_value=SimpleNamespace(returncode=0),
-        ) as mock_run:
-            ok = send_macos_notification("Title", 'Sub "quote"', "Line1\nLine2")
+    def test_discord_bot_notification_chunks_embeds_and_warns_when_token_missing(self) -> None:
+        jobs = [
+            JobListing(
+                job_id=str(i),
+                title=f"SWE Intern {i}",
+                company="Acme",
+                location="Remote",
+                url=f"https://www.linkedin.com/jobs/view/{i}",
+                posted_age_text="1h ago",
+                job_type="internship",
+                work_mode="remote",
+                match_score=90.0,
+            )
+            for i in range(12)
+        ]
+
+        captured_bodies = []
+
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        def _fake_urlopen(req, timeout=15):
+            self.assertEqual(req.get_header("Authorization"), "Bot test-secret-token")
+            self.assertIn("/channels/123456/messages", req.full_url)
+            captured_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp()
+
+        with patch("linkedin_job_alert.notifier.urllib.request.urlopen", side_effect=_fake_urlopen):
+            ok = send_discord_bot_notification(
+                channel_id="123456",
+                bot_token="test-secret-token",
+                new_jobs=jobs,
+            )
         self.assertTrue(ok)
-        self.assertEqual(mock_run.call_args.args[0][0], "osascript")
+        self.assertEqual(len(captured_bodies), 2)
+        self.assertEqual(len(captured_bodies[0]["embeds"]), 10)
+        self.assertEqual(len(captured_bodies[1]["embeds"]), 2)
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, {}, clear=True):
+            cfg = NotificationConfig(
+                discord_channel_id="123456",
+                discord_token_env="DISCORD_BOT_TOKEN",
+                digest_path=str(Path(tmpdir) / "digest.md"),
+            )
+            res = dispatch_notifications(new_jobs=jobs[:1], all_24h_jobs=jobs[:1], config=cfg)
+            self.assertIn("DISCORD_BOT_TOKEN is not set", str(res["discord"]))
 
 
 if __name__ == "__main__":

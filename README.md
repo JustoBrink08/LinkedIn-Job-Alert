@@ -10,7 +10,7 @@
 [![ATS Compliant](https://img.shields.io/badge/ATS-Single--Column%20Audit-0A66C2?style=for-the-badge)](#ats-resume-tailoring)
 [![Tests](https://img.shields.io/badge/Unit%20Tests-26%20Passing-057642?style=for-the-badge)](tests/)
 
-**Catch LinkedIn internships & jobs within 24 hours of posting, filter out the noise, get desktop alerts, and generate an ATS-ready tailored resume for every match — with 3 simple commands.**
+**Catch LinkedIn internships & jobs within 24 hours of posting, filter out the noise, get Discord bot alerts, and generate an ATS-ready tailored resume for every match — with 3 simple commands.**
 
 </div>
 
@@ -22,7 +22,7 @@
 
 1. **Search via AgentReach (`agent-reach`):** Runs read-only `agent-reach linkedin jobs` across your configured search profiles with 10-second search pacing and automatic stop-on-block handling (`NEED_LOGIN`, `NEED_SETUP`, `RATE_LIMITED`, `PLATFORM_BLOCKED`, `BUSY`, `NOT_INSTALLED`).
 2. **Two-Pass Enrich & Filter to 24 Hours:** Pass 1 keeps listings passing cheap header/company/recency checks (allowing unknown-age and short snippets when `enrich_full_jd` is enabled). Unseen candidates are fetched in full via `agent-reach linkedin read` (paced up to 2s between reads; cached notified jobs reuse stored SQLite fields), and Pass 2 enforces strict `max_age_hours` (default `24`) and all role/keyword filters.
-3. **Deduplicate & Notify:** Tracks seen LinkedIn job IDs in SQLite (`data/jobs.db`) so you never get alerted twice, sends native macOS Notification Center banners (`osascript`), and writes a live 24-hour digest to `alerts/latest_24h.md`.
+3. **Deduplicate & Notify:** Tracks seen LinkedIn job IDs in SQLite (`data/jobs.db`) so you never get alerted twice, posts LinkedIn-blue rich embeds to your Discord channel via a **Discord Bot** (`discord_channel_id` + `DISCORD_BOT_TOKEN`), and writes a live 24-hour digest to `alerts/latest_24h.md`.
 4. **Tailor Your Resume for ATS:** Extracts and ranks buzzwords from each job description, aligns terminology without inventing experience, audits single-column ATS formatting, and saves `resume_ats.md`, `resume_ats.txt`, and `ats_report.md` under `tailored_resumes/`.
 
 ---
@@ -51,7 +51,16 @@ lja
 
 On the very first run from any directory, `lja` automatically creates `config.json` (from [`config.example.json`](config.example.json) or built-in defaults) and `resume.md` (from [`examples/resume.example.md`](examples/resume.example.md)), then checks LinkedIn, notifies you on new `<= 24h` matches, and tailors your resume. Edit `config.json` and `resume.md` anytime to customize.
 
-### 3. Connect AgentReach to LinkedIn (Recommended for Live 24h Feeds)
+### 3. Set Up Your Discord Bot (For Channel Notifications)
+
+1. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications), copy its **Bot Token**, and invite it to your server with **Send Messages** & **Embed Links** permissions.
+2. Enable Developer Mode in Discord, right-click your target channel → **Copy Channel ID**, and set `"discord_channel_id"` in `config.json`.
+3. Export your bot token in your shell before running `lja`:
+   ```bash
+   export DISCORD_BOT_TOKEN="your-bot-token-here"
+   ```
+
+### 4. Connect AgentReach to LinkedIn (Recommended for Live 24h Feeds)
 
 | Backend | Setup Needed | Best For |
 | :--- | :--- | :--- |
@@ -162,7 +171,7 @@ Every tailored resume is checked by `audit_ats_compliance` before saving:
 │   ├── recency.py                              # <= 24h timestamp & relative-time parser
 │   ├── filters.py                              # Role classification, two-pass filters & scoring
 │   ├── state.py                                # SQLite seen-jobs deduplication & cache
-│   ├── notifier.py                             # macOS Notification Center & Markdown digest
+│   ├── notifier.py                             # Discord Bot REST embeds & Markdown digest
 │   ├── ats_tailor.py                           # Buzzword matcher, Gemini/offline tailor & ATS audit
 │   ├── pipeline.py                             # Search -> enrich -> filter -> notify -> tailor
 │   └── cli.py                                  # 3-command CLI (`lja` / `linkedin-job-alert`)

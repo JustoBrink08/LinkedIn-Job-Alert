@@ -38,7 +38,8 @@
     "min_match_score": 0.0
   },
   "notifications": {
-    "macos_notification": true,
+    "discord_channel_id": "",
+    "discord_token_env": "DISCORD_BOT_TOKEN",
     "digest_path": "alerts/latest_24h.md",
     "notify_on_first_run": true
   },

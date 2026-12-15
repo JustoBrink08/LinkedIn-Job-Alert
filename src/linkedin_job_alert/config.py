@@ -27,7 +27,12 @@ def _as_str_list(value: Any) -> list[str]:
 _FALLBACK_CONFIG = {
     "searches": [{"name": "swe-intern", "query": "Software Engineer Intern", "location": "United States", "limit": 15, "backend": "auto"}],
     "filters": {"max_age_hours": 24, "include_unknown_age": False, "job_types": ["internship"]},
-    "notifications": {"macos_notification": True, "digest_path": "alerts/latest_24h.md", "notify_on_first_run": True},
+    "notifications": {
+        "discord_channel_id": "",
+        "discord_token_env": "DISCORD_BOT_TOKEN",
+        "digest_path": "alerts/latest_24h.md",
+        "notify_on_first_run": True,
+    },
     "ats": {"enabled": True, "base_resume_path": "resume.md", "output_dir": "tailored_resumes", "auto_tailor_new_jobs": True, "mode": "auto"},
 }
 
@@ -134,7 +139,8 @@ def load_config(path: str | Path, *, auto_init: bool = False) -> AppConfig:
 
     notif_raw = data.get("notifications") or {}
     notifications = NotificationConfig(
-        macos_notification=bool(notif_raw.get("macos_notification", True)),
+        discord_channel_id=str(notif_raw.get("discord_channel_id") or "").strip(),
+        discord_token_env=str(notif_raw.get("discord_token_env") or "DISCORD_BOT_TOKEN").strip(),
         digest_path=str(notif_raw.get("digest_path", "alerts/latest_24h.md")),
         notify_on_first_run=bool(notif_raw.get("notify_on_first_run", True)),
     )

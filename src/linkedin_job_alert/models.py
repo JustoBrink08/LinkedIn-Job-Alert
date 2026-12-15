@@ -40,7 +40,8 @@ class FilterConfig:
 class NotificationConfig:
     """Notification delivery configuration."""
 
-    macos_notification: bool = True
+    discord_channel_id: str = ""
+    discord_token_env: str = "DISCORD_BOT_TOKEN"
     digest_path: str = "alerts/latest_24h.md"
     notify_on_first_run: bool = True
 

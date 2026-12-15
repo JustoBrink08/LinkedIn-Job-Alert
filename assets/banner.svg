@@ -49,7 +49,7 @@
     <text x="292" y="269" text-anchor="middle">&lt;= 24h Filtering</text>
 
     <rect x="378" y="248" width="150" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
-    <text x="453" y="269" text-anchor="middle">macOS Alerts</text>
+    <text x="453" y="269" text-anchor="middle">Discord Bot Alerts</text>
 
     <rect x="540" y="248" width="168" height="32" rx="8" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-opacity="0.28"/>
     <text x="624" y="269" text-anchor="middle">ATS Resume Tailor</text>

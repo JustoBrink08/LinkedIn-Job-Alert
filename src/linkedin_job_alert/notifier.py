@@ -1,30 +1,77 @@
-"""Notification dispatchers (macOS desktop banner and 24-hour Markdown digest)."""
+"""Notification dispatchers (Discord Bot API and 24-hour Markdown digest)."""
 
 from __future__ import annotations
 
-import subprocess
-import sys
+import json
+import os
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .models import AtsTailorResult, JobListing, NotificationConfig
 
-
-def _escape_applescript(text: str) -> str:
-    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+_LINKEDIN_BLUE = 0x0A66C2
 
 
-def send_macos_notification(title: str, subtitle: str, message: str) -> bool:
-    """Trigger a native macOS Notification Center banner via osascript."""
-    if sys.platform != "darwin":
+def _build_job_embed(job: JobListing, tailor_res: AtsTailorResult | None) -> dict:
+    fields = [
+        {"name": "Location", "value": f"{job.location} ({job.work_mode})", "inline": True},
+        {"name": "Posted", "value": job.posted_age_text or "Recent", "inline": True},
+        {"name": "Type / Match", "value": f"{job.job_type} · {job.match_score}%", "inline": True},
+    ]
+    if tailor_res and tailor_res.output_dir:
+        fields.append({
+            "name": "ATS Tailored Resume",
+            "value": f"{tailor_res.match_score_before}% → {tailor_res.match_score_after}% (`{tailor_res.output_dir}`)",
+            "inline": False,
+        })
+
+    embed: dict = {
+        "title": f"{job.title} — {job.company}"[:256],
+        "color": _LINKEDIN_BLUE,
+        "fields": fields,
+    }
+    if job.url:
+        embed["url"] = job.url
+    return embed
+
+
+def send_discord_bot_notification(
+    *,
+    channel_id: str,
+    bot_token: str,
+    new_jobs: list[JobListing],
+    tailored_map: dict[str, AtsTailorResult] | None = None,
+) -> bool:
+    """Post LinkedIn job alerts to a Discord channel using the Discord Bot REST API."""
+    if not channel_id or not bot_token or not new_jobs:
         return False
-    script = (
-        f'display notification "{_escape_applescript(message)}" '
-        f'with title "{_escape_applescript(title)}" '
-        f'subtitle "{_escape_applescript(subtitle)}"'
-    )
-    proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False)
-    return proc.returncode == 0
+
+    tailored_map = tailored_map or {}
+    url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
+    headers = {
+        "Authorization": f"Bot {bot_token}",
+        "Content-Type": "application/json",
+        "User-Agent": "DiscordBot (https://github.com/justinbrinkman/LinkedIn-Job-Alert, 0.1)",
+    }
+
+    for i in range(0, len(new_jobs), 10):
+        chunk = new_jobs[i : i + 10]
+        payload: dict = {"embeds": [_build_job_embed(j, tailored_map.get(j.job_id)) for j in chunk]}
+        if i == 0:
+            payload["content"] = f"**{len(new_jobs)} new LinkedIn listing(s) posted within 24 hours:**"
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if not (200 <= resp.status < 300):
+                raise RuntimeError(f"Discord API returned HTTP {resp.status}")
+    return True
 
 
 def write_markdown_digest(
@@ -80,25 +127,26 @@ def dispatch_notifications(
     config: NotificationConfig,
     tailored_map: dict[str, AtsTailorResult] | None = None,
 ) -> dict[str, bool | str]:
-    """Deliver alerts and update the 24h Markdown digest."""
+    """Deliver alerts via Discord bot and update the 24h Markdown digest."""
     results: dict[str, bool | str] = {}
 
     if config.digest_path:
         digest = write_markdown_digest(config.digest_path, all_24h_jobs, tailored_map=tailored_map)
         results["digest"] = str(digest)
 
-    if new_jobs and config.macos_notification:
-        first = new_jobs[0]
-        subtitle = f"{first.title} @ {first.company}"
-        msg = (
-            f"{first.location} ({first.posted_age_text or 'new'})"
-            if len(new_jobs) == 1
-            else f"+{len(new_jobs) - 1} more matching listing(s) in the last 24h"
-        )
-        results["macos"] = send_macos_notification(
-            f"LinkedIn Job Alert ({len(new_jobs)} new)",
-            subtitle,
-            msg,
-        )
+    if new_jobs and config.discord_channel_id:
+        bot_token = os.environ.get(config.discord_token_env, "").strip()
+        if not bot_token:
+            results["discord"] = f"error: {config.discord_token_env} is not set"
+        else:
+            try:
+                results["discord"] = send_discord_bot_notification(
+                    channel_id=config.discord_channel_id,
+                    bot_token=bot_token,
+                    new_jobs=new_jobs,
+                    tailored_map=tailored_map,
+                )
+            except (urllib.error.URLError, RuntimeError, OSError) as exc:
+                results["discord"] = f"error: {exc}"
 
     return results

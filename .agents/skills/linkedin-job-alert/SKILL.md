@@ -26,7 +26,7 @@ Use this skill alongside the `agent-reach` skill whenever the user wants to:
    PYTHONPATH=src python3 -m linkedin_job_alert
    ```
    - Fetches matching jobs posted within 24 hours.
-   - Sends macOS desktop notifications for unseen jobs.
+   - Sends Discord bot channel alerts (when `discord_channel_id` + `DISCORD_BOT_TOKEN` are set) for unseen jobs.
    - Updates `alerts/latest_24h.md` and writes tailored ATS resumes + reports under `tailored_resumes/`.
    - Customize `config.json` (`searches`, `filters`, `ats.base_resume_path`) and `resume.md` as needed.
 
