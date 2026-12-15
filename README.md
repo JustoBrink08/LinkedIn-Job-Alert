@@ -8,7 +8,7 @@
 [![AgentReach](https://img.shields.io/badge/AgentReach-LinkedIn%20Channel-004182?style=for-the-badge)](https://github.com/Panniantong/Agent-Reach)
 [![Antigravity Skill](https://img.shields.io/badge/Antigravity-Workspace%20Skill-057642?style=for-the-badge)](.agents/skills/linkedin-job-alert/SKILL.md)
 [![ATS Compliant](https://img.shields.io/badge/ATS-Single--Column%20Audit-0A66C2?style=for-the-badge)](#ats-resume-tailoring)
-[![Tests](https://img.shields.io/badge/Unit%20Tests-Passing-057642?style=for-the-badge)](tests/)
+[![Tests](https://img.shields.io/badge/Unit%20Tests-26%20Passing-057642?style=for-the-badge)](tests/)
 
 **Catch LinkedIn internships & jobs within 24 hours of posting, filter out the noise, get desktop alerts, and generate an ATS-ready tailored resume for every match — with 3 simple commands.**
 
@@ -20,8 +20,8 @@
 
 ![LinkedIn Job Alert Pipeline](assets/workflow.svg)
 
-1. **Search via AgentReach (`agent-reach`):** Runs read-only `agent-reach linkedin jobs` across your configured search profiles with 10-second pacing between searches and automatic stop-on-block handling (`NEED_LOGIN`, `NEED_SETUP`, `RATE_LIMITED`, `PLATFORM_BLOCKED`, `BUSY`).
-2. **Enrich & Filter to 24 Hours:** If `enrich_full_jd` is enabled, listings whose search snippets lack timestamps are kept through pass 1, fetched in full via `agent-reach linkedin read`, and then strictly filtered by `max_age_hours` (default `24`) and your custom filters.
+1. **Search via AgentReach (`agent-reach`):** Runs read-only `agent-reach linkedin jobs` across your configured search profiles with 10-second search pacing and automatic stop-on-block handling (`NEED_LOGIN`, `NEED_SETUP`, `RATE_LIMITED`, `PLATFORM_BLOCKED`, `BUSY`, `NOT_INSTALLED`).
+2. **Two-Pass Enrich & Filter to 24 Hours:** Pass 1 keeps listings passing cheap header/company/recency checks (allowing unknown-age and short snippets when `enrich_full_jd` is enabled). Unseen candidates are fetched in full via `agent-reach linkedin read` (paced up to 2s between reads; cached notified jobs reuse stored SQLite fields), and Pass 2 enforces strict `max_age_hours` (default `24`) and all role/keyword filters.
 3. **Deduplicate & Notify:** Tracks seen LinkedIn job IDs in SQLite (`data/jobs.db`) so you never get alerted twice, sends native macOS Notification Center banners (`osascript`), and writes a live 24-hour digest to `alerts/latest_24h.md`.
 4. **Tailor Your Resume for ATS:** Extracts and ranks buzzwords from each job description, aligns terminology without inventing experience, audits single-column ATS formatting, and saves `resume_ats.md`, `resume_ats.txt`, and `ats_report.md` under `tailored_resumes/`.
 
@@ -49,7 +49,7 @@ pip install -e ".[gemini]"
 lja
 ```
 
-On the very first run, `lja` automatically creates `config.json` (from [`config.example.json`](config.example.json)) and `resume.md` (from [`examples/resume.example.md`](examples/resume.example.md)), then checks LinkedIn, notifies you on new `<= 24h` matches, and tailors your resume. Edit `config.json` and `resume.md` anytime to customize.
+On the very first run from any directory, `lja` automatically creates `config.json` (from [`config.example.json`](config.example.json) or built-in defaults) and `resume.md` (from [`examples/resume.example.md`](examples/resume.example.md)), then checks LinkedIn, notifies you on new `<= 24h` matches, and tailors your resume. Edit `config.json` and `resume.md` anytime to customize.
 
 ### 3. Connect AgentReach to LinkedIn (Recommended for Live 24h Feeds)
 
@@ -66,9 +66,9 @@ On the very first run, `lja` automatically creates `config.json` (from [`config.
 
 | Command | What It Does | Flags |
 | :--- | :--- | :--- |
-| **`lja`** *(or `lja run`)* | Check LinkedIn now, notify on new `<= 24h` matches, tailor resumes, print matches | `--watch`, `--every SECONDS`, `--dry-run`, `--json` |
-| **`lja jobs`** | Show all matching listings posted within 24 hours | `--live` *(fresh fetch)*, `--json` |
-| **`lja tailor <url-or-file>`** | Tailor your resume for one LinkedIn job URL or local JD file | `--resume PATH`, `--mode auto\|gemini\|deterministic` |
+| **`lja`** *(or `lja run`)* | Check LinkedIn now, notify on new `<= 24h` matches, tailor resumes, print matches | `--watch`, `--every SECONDS`, `--dry-run`, `--json`, `--config PATH` |
+| **`lja jobs`** | Show all matching listings posted within 24 hours | `--live` *(fresh fetch)*, `--json`, `--config PATH` |
+| **`lja tailor <url-or-file>`** | Tailor your resume for one LinkedIn job URL or local JD file | `--resume PATH`, `--mode auto\|gemini\|deterministic`, `--config PATH` |
 
 ```bash
 # 1. Check once, notify on new <=24h jobs, and auto-tailor resumes
@@ -117,7 +117,7 @@ Edit `searches` and `filters` in `config.json` to target exact roles:
 
 - **Timestamp Precision:** Parses ISO-8601, Unix seconds/milliseconds, and English/Chinese relative phrases (`"2 hours ago"`, `"Reposted 4 hours ago"`, `"30m ago"`, `"1 day ago"`, `"5小时前"`). Relative header text takes precedence over date-only `YYYY-MM-DD` strings so afternoon US postings aren't prematurely aged out at midnight UTC.
 - **Role Classification:** `internship`, `contract`, and `part_time` are inferred from the job title and structured `raw` employment metadata (so a `"Senior Backend Engineer"` description mentioning *"mentor interns"* won't be misclassified as an internship). `years_required` uses the highest stated requirement in the description.
-- **Cache Consistency:** Running `lja jobs` re-applies your current `config.json` filters to cached 24h rows; running `lja jobs --live` uses the same enrichment + filtering pipeline as `lja`.
+- **Cache Consistency:** Running `lja jobs` re-applies your current `config.json` filters to cached 24h rows using their stored classification (`job_type`, `work_mode`, `experience_level`); running `lja jobs --live` uses the same two-pass enrichment + filtering pipeline as `lja`. If `base_resume_path` is missing during `lja`, ATS tailoring is skipped with a non-fatal warning (whereas `lja tailor` exits with code `2`, and AgentReach fetch errors exit with code `1`).
 
 </details>
 
@@ -125,7 +125,7 @@ Edit `searches` and `filters` in `config.json` to target exact roles:
 
 ## ATS Resume Tailoring
 
-Accepts clean **Markdown (`.md`)** or **plain-text (`.txt`)** resumes and runs two tailoring modes via `ats.mode`:
+Accepts clean **Markdown (`.md` / `.markdown`)** or **plain-text (`.txt`)** resumes and runs two tailoring modes via `ats.mode`:
 
 - **`auto` *(default)*:** Uses **Gemini** (`google-genai` + `GEMINI_API_KEY` / `GOOGLE_API_KEY`) to tailor your `Summary`, `Skills`, and existing bullets without fabricating employers, dates, or skills; falls back to **deterministic** mode (noting any API error in `ats_report.md`).
 - **`deterministic`:** Zero-dependency offline mode that aligns synonyms (e.g., `Postgres` → `PostgreSQL`, `JS` → `JavaScript`, `OOP` → `Object-Oriented Design`, `CI CD` → `CI/CD`) and updates your `Summary` and `Skills` using verified terms only.
@@ -156,15 +156,17 @@ Every tailored resume is checked by `audit_ats_compliance` before saving:
 ├── examples/resume.example.md                  # ATS-compliant sample resume
 ├── config.example.json                         # Starter configuration template
 ├── src/linkedin_job_alert/
-│   ├── agent_reach_client.py                   # AgentReach CLI wrapper & normalizer
+│   ├── models.py                               # Config, JobListing & ATS dataclasses
+│   ├── config.py                               # JSON config loader & first-run workspace setup
+│   ├── agent_reach_client.py                   # AgentReach CLI wrapper, pacing & normalizer
 │   ├── recency.py                              # <= 24h timestamp & relative-time parser
-│   ├── filters.py                              # Role classification, filters & scoring
-│   ├── state.py                                # SQLite seen-jobs deduplication
+│   ├── filters.py                              # Role classification, two-pass filters & scoring
+│   ├── state.py                                # SQLite seen-jobs deduplication & cache
 │   ├── notifier.py                             # macOS Notification Center & Markdown digest
 │   ├── ats_tailor.py                           # Buzzword matcher, Gemini/offline tailor & ATS audit
 │   ├── pipeline.py                             # Search -> enrich -> filter -> notify -> tailor
 │   └── cli.py                                  # 3-command CLI (`lja` / `linkedin-job-alert`)
-└── tests/                                      # Unit tests (stdlib unittest)
+└── tests/                                      # 26 unit tests (stdlib unittest)
 ```
 
 Runtime outputs (git-ignored):
