@@ -378,6 +378,7 @@ class PipelineAndStateTests(unittest.TestCase):
 
         class _FakeResp:
             status = 200
+            def read(self): return b'{"id": "1"}'
             def __enter__(self): return self
             def __exit__(self, *args): return False
 

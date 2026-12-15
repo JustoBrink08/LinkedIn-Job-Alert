@@ -40,8 +40,8 @@ Use this skill alongside the `agent-reach` skill whenever the user wants to:
    PYTHONPATH=src python3 -m linkedin_job_alert tailor "https://www.linkedin.com/jobs/view/<id>"
    ```
 
-5. **Recurring Alerts**:
-   - Poll in a terminal with `PYTHONPATH=src python3 -m linkedin_job_alert --watch` (stops automatically if LinkedIn requires login or CAPTCHA), **or** set up a scheduled Antigravity `/automation` that runs `PYTHONPATH=src python3 -m linkedin_job_alert`.
+5. **Interactive Discord Bot (Button UI)**:
+   - Start with `PYTHONPATH=src python3 -m linkedin_job_alert bot --watch` so the user can click **Check Now**, **24h Jobs**, **Tailor Resume**, **Filters**, **Auto-Watch**, and per-job **ATS Resume** buttons directly inside Discord, **or** set up a scheduled Antigravity `/automation` that runs `PYTHONPATH=src python3 -m linkedin_job_alert`.
 
 ## Notes on 24-Hour Freshness
 - Without `agent-reach login linkedin`, `agent-reach` uses `public-web` (search-indexed pages, which may lag behind real-time LinkedIn postings and sometimes omit `published_at`).

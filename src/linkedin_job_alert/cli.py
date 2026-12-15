@@ -13,12 +13,13 @@ from pathlib import Path
 from .agent_reach_client import AgentReachError, client_from_config
 from .ats_tailor import format_ats_report, read_resume_text, tailor_resume
 from .config import load_config
+from .discord_bot import run_discord_bot
 from .filters import filter_listings
 from .models import JobListing
 from .pipeline import STOP_ERROR_CODES, CheckSummary, fetch_matching_24h_jobs, run_check_once
 from .state import StateStore
 
-_COMMANDS = frozenset({"run", "jobs", "tailor"})
+_COMMANDS = frozenset({"run", "jobs", "tailor", "bot"})
 
 
 def _print_jobs(jobs: list[JobListing]) -> None:
@@ -172,6 +173,10 @@ def _cmd_tailor(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_bot(args: argparse.Namespace) -> int:
+    return run_discord_bot(args.config, start_watching=args.watch)
+
+
 def _normalize_argv(argv: list[str]) -> list[str]:
     """Default to `run` when the user invokes the CLI with no subcommand."""
     if any(tok in {"-h", "--help"} for tok in argv):
@@ -221,6 +226,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_tailor.add_argument("--resume", help="Override base resume path (.md or .txt)")
     p_tailor.add_argument("--mode", choices=["auto", "gemini", "deterministic"], help="Tailoring mode")
     p_tailor.set_defaults(func=_cmd_tailor)
+
+    p_bot = sub.add_parser("bot", parents=[common], help="Run interactive Discord bot with clickable buttons")
+    p_bot.add_argument("--watch", action="store_true", help="Start with Auto-Watch polling enabled")
+    p_bot.set_defaults(func=_cmd_bot)
 
     return parser
 

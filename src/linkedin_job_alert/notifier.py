@@ -1,4 +1,4 @@
-"""Notification dispatchers (Discord Bot API and 24-hour Markdown digest)."""
+"""Notification dispatchers (Discord Bot REST API, components, and Markdown digest)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from .models import AtsTailorResult, JobListing, NotificationConfig
 
 _LINKEDIN_BLUE = 0x0A66C2
 _EMBEDS_PER_MESSAGE = 5
+DISCORD_API_BASE = "https://discord.com/api/v10"
+DISCORD_USER_AGENT = "DiscordBot (https://github.com/justinbrinkman/LinkedIn-Job-Alert, 0.1)"
 
 
 class DiscordDeliveryError(RuntimeError):
@@ -31,6 +34,15 @@ def _clamp(value: str | None, limit: int = 1024, fallback: str = "N/A") -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 3].rstrip() + "..."
+
+
+def discord_headers(bot_token: str | None = None, *, content_type: str = "application/json") -> dict[str, str]:
+    headers = {"User-Agent": DISCORD_USER_AGENT}
+    if content_type:
+        headers["Content-Type"] = content_type
+    if bot_token:
+        headers["Authorization"] = f"Bot {bot_token}"
+    return headers
 
 
 def _build_job_embed(job: JobListing, tailor_res: AtsTailorResult | None) -> dict:
@@ -51,6 +63,61 @@ def _build_job_embed(job: JobListing, tailor_res: AtsTailorResult | None) -> dic
     if job.url and job.url.startswith(("http://", "https://")):
         embed["url"] = job.url
     return embed
+
+
+def build_job_components(jobs: list[JobListing]) -> list[dict]:
+    """Build clickable Discord ActionRows (ATS Resume buttons + Apply link) for up to 5 jobs."""
+    tailor_buttons = [
+        {
+            "type": 2,
+            "style": 1,  # Primary blurple
+            "label": _clamp(f"📄 ATS · {j.company}", limit=80, fallback="📄 ATS Resume"),
+            "custom_id": f"lja:tailor:{j.job_id}"[:100],
+        }
+        for j in jobs[:_EMBEDS_PER_MESSAGE]
+    ]
+    rows: list[dict] = [{"type": 1, "components": tailor_buttons}]
+    if len(jobs) == 1 and jobs[0].url.startswith(("http://", "https://")):
+        rows.append({
+            "type": 1,
+            "components": [{"type": 2, "style": 5, "label": "Apply on LinkedIn", "url": jobs[0].url}],
+        })
+    return rows
+
+
+def build_control_panel_payload(*, watching: bool, interval_seconds: int) -> dict:
+    """Build the Discord Control Panel embed and clickable buttons."""
+    watch_mins = max(1, interval_seconds // 60)
+    watch_label = f"⏱️ Auto-Watch: ON ({watch_mins}m)" if watching else "⏱️ Auto-Watch: OFF"
+    watch_style = 3 if watching else 2  # Green when active, grey when paused
+    return {
+        "embeds": [
+            {
+                "title": "LinkedIn Job Alert — Control Panel",
+                "description": (
+                    "Click a button below instead of typing CLI commands:\n"
+                    "• **Check Now** — fetch `<= 24h` LinkedIn matches & post alerts\n"
+                    "• **24h Jobs** — view all matching listings from the past 24 hours\n"
+                    "• **Tailor Resume** — paste any LinkedIn URL or JD to generate ATS files\n"
+                    "• **Filters** — edit search query, location, role type & keywords\n"
+                    "• **Auto-Watch** — toggle background polling on/off"
+                ),
+                "color": _LINKEDIN_BLUE,
+            }
+        ],
+        "components": [
+            {
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 1, "label": "🔍 Check Now", "custom_id": "lja:check"},
+                    {"type": 2, "style": 2, "label": "📋 24h Jobs", "custom_id": "lja:jobs24h"},
+                    {"type": 2, "style": 1, "label": "📄 Tailor Resume", "custom_id": "lja:tailor_modal"},
+                    {"type": 2, "style": 2, "label": "⚙️ Filters", "custom_id": "lja:filters_modal"},
+                    {"type": 2, "style": watch_style, "label": watch_label[:80], "custom_id": "lja:toggle_watch"},
+                ],
+            }
+        ],
+    }
 
 
 def _extract_http_error(exc: urllib.error.HTTPError) -> tuple[str, float | None]:
@@ -81,15 +148,24 @@ def _extract_http_error(exc: urllib.error.HTTPError) -> tuple[str, float | None]
     return f"HTTP {exc.code}: {detail}", retry_after
 
 
-def _post_json_with_retry(url: str, payload: dict, headers: dict[str, str]) -> None:
-    body = json.dumps(payload).encode("utf-8")
+def discord_json_request(
+    url: str,
+    *,
+    method: str = "POST",
+    payload: dict | None = None,
+    bot_token: str | None = None,
+) -> dict:
+    """Send a JSON request to Discord REST API with single 429 retry."""
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = discord_headers(bot_token, content_type="application/json" if body is not None else "")
     for attempt in range(2):
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 if not (200 <= resp.status < 300):
                     raise DiscordDeliveryError(f"Discord API returned HTTP {resp.status}")
-                return
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
             try:
                 msg, retry_after = _extract_http_error(exc)
@@ -100,6 +176,53 @@ def _post_json_with_retry(url: str, payload: dict, headers: dict[str, str]) -> N
                 continue
             permanent = exc.code in {400, 401, 403, 404}
             raise DiscordDeliveryError(msg, permanent=permanent) from exc
+    return {}
+
+
+def discord_multipart_request(
+    url: str,
+    *,
+    method: str = "PATCH",
+    payload: dict,
+    file_paths: list[str | Path],
+    bot_token: str | None = None,
+) -> dict:
+    """Upload files alongside a JSON payload using multipart/form-data."""
+    boundary = f"----LjaBoundary{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+
+    chunks.append(
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="payload_json"\r\n'
+        f"Content-Type: application/json\r\n\r\n"
+        f"{json.dumps(payload)}\r\n".encode("utf-8")
+    )
+    for idx, fpath in enumerate(file_paths):
+        p = Path(fpath)
+        if not p.is_file():
+            continue
+        chunks.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files[{idx}]"; filename="{p.name}"\r\n'
+            f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode("utf-8")
+            + p.read_bytes()
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+
+    body = b"".join(chunks)
+    headers = discord_headers(bot_token, content_type=f"multipart/form-data; boundary={boundary}")
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace").strip()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        try:
+            msg, _ = _extract_http_error(exc)
+        finally:
+            exc.close()
+        raise DiscordDeliveryError(msg, permanent=exc.code in {400, 401, 403, 404}) from exc
 
 
 def send_discord_bot_notification(
@@ -110,29 +233,27 @@ def send_discord_bot_notification(
     tailored_map: dict[str, AtsTailorResult] | None = None,
     chunk_delay_seconds: float = 1.0,
 ) -> bool:
-    """Post LinkedIn job alerts to a Discord channel using the Discord Bot REST API."""
+    """Post LinkedIn job alerts with clickable ATS buttons to a Discord channel."""
     if not channel_id or not bot_token or not new_jobs:
         return False
 
     tailored_map = tailored_map or {}
-    url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
-    headers = {
-        "Authorization": f"Bot {bot_token}",
-        "Content-Type": "application/json",
-        "User-Agent": "DiscordBot (https://github.com/justinbrinkman/LinkedIn-Job-Alert, 0.1)",
-    }
-
+    url = f"{DISCORD_API_BASE}/channels/{channel_id}/messages"
     delivered_ids: list[str] = []
+
     for i in range(0, len(new_jobs), _EMBEDS_PER_MESSAGE):
         if i > 0 and chunk_delay_seconds > 0:
             time.sleep(chunk_delay_seconds)
         chunk = new_jobs[i : i + _EMBEDS_PER_MESSAGE]
-        payload: dict = {"embeds": [_build_job_embed(j, tailored_map.get(j.job_id)) for j in chunk]}
+        payload: dict = {
+            "embeds": [_build_job_embed(j, tailored_map.get(j.job_id)) for j in chunk],
+            "components": build_job_components(chunk),
+        }
         if i == 0:
             payload["content"] = f"**{len(new_jobs)} new LinkedIn listing(s) posted within 24 hours:**"
 
         try:
-            _post_json_with_retry(url, payload, headers)
+            discord_json_request(url, method="POST", payload=payload, bot_token=bot_token)
         except DiscordDeliveryError as exc:
             raise DiscordDeliveryError(
                 str(exc),

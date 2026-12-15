@@ -191,3 +191,39 @@ def load_config(path: str | Path, *, auto_init: bool = False) -> AppConfig:
         db_path=str(state_raw.get("db_path", "data/jobs.db")),
         poll_interval_seconds=int(watch_raw.get("poll_interval_seconds", 1800)),
     )
+
+
+def update_config_filters(
+    path: str | Path,
+    *,
+    query: str | None = None,
+    location: str | None = None,
+    job_types: list[str] | None = None,
+    work_modes: list[str] | None = None,
+    any_keywords: list[str] | None = None,
+) -> AppConfig:
+    """Update search query/location and core filters inside config.json and reload."""
+    config_path = Path(path)
+    data = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    if not isinstance(data, dict):
+        data = {}
+
+    searches = data.get("searches")
+    if not isinstance(searches, list) or not searches:
+        searches = [{"name": "primary", "query": query or "Software Engineer Intern", "location": location or "", "limit": 15, "backend": "auto"}]
+    if query is not None and query.strip():
+        searches[0]["query"] = query.strip()
+    if location is not None:
+        searches[0]["location"] = location.strip()
+    data["searches"] = searches
+
+    flt = data.setdefault("filters", {})
+    if job_types is not None:
+        flt["job_types"] = job_types
+    if work_modes is not None:
+        flt["work_modes"] = work_modes
+    if any_keywords is not None:
+        flt["any_keywords"] = any_keywords
+
+    config_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return load_config(config_path)

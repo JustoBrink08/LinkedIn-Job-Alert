@@ -21,7 +21,7 @@
 Requires **Python 3.11+** and [`agent-reach`](https://github.com/Panniantong/Agent-Reach).
 
 ```bash
-pip install -e .
+pip install -e ".[discord]"
 # Optional: Gemini AI resume rewriting (uses GEMINI_API_KEY)
 pip install -e ".[gemini]"
 ```
@@ -34,7 +34,7 @@ lja
 ```
 
 ### 3. Connect Discord & LinkedIn
-- **Discord Bot:** Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications) (`Send Messages` + `Embed Links`), set `"discord_channel_id"` in `config.json`, and put your token in `.env`:
+- **Discord Bot:** Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications) (`Send Messages`, `Embed Links`, `Attach Files`), set `"discord_channel_id"` in `config.json`, and put your token in `.env`:
   ```env
   DISCORD_BOT_TOKEN=your-bot-token
   ```
@@ -45,20 +45,25 @@ lja
   ```
 - **Your Resume:** Replace `resume.md` with your own `.md` or `.txt` resume.
 
-### 4. Commands
+### 4. Start the Discord Bot (Click Buttons Instead of Typing Commands)
+```bash
+lja bot            # Posts Control Panel buttons in your Discord channel
+lja bot --watch    # Same, with Auto-Watch polling enabled on startup
+```
+
+Inside Discord, click **Check Now**, **24h Jobs**, **Tailor Resume**, **Filters**, **Auto-Watch**, or **ATS · Company** on any job alert to download tailored resumes directly in Discord.
+
+<details>
+<summary>CLI commands (if running without the Discord UI)</summary>
 
 | Command | Action | Flags |
 | :--- | :--- | :--- |
 | `lja` | Check `<= 24h` jobs, alert Discord, tailor resumes | `--watch`, `--every SEC`, `--dry-run`, `--json`, `--config PATH` |
+| `lja bot` | Interactive Discord bot with clickable buttons | `--watch`, `--config PATH` |
 | `lja jobs` | List all matching jobs from the last 24 hours | `--live`, `--json`, `--config PATH` |
 | `lja tailor <url-or-file>` | Tailor your resume for one job URL or `.txt`/`.md` file | `--resume PATH`, `--mode auto\|gemini\|deterministic`, `--config PATH` |
 
-```bash
-lja                          # Run one check
-lja --watch --every 1800     # Poll every 30 min (stops on login/Discord auth errors)
-lja jobs --live              # Print all live 24h matches
-lja tailor "https://www.linkedin.com/jobs/view/4434151279"
-```
+</details>
 
 ---
 

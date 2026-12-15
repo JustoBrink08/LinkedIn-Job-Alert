@@ -176,6 +176,13 @@ class StateStore:
             raw={"employment_type": row["job_type"]} if row["job_type"] and row["job_type"] != "unknown" else {},
         )
 
+    def get_job_by_id(self, job_id: str) -> JobListing | None:
+        """Fetch a single stored job listing by job_id."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM seen_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_listing(row, now=now) if row else None
+
     def get_notified_jobs_map(self) -> dict[str, JobListing]:
         """Return all previously notified jobs keyed by job_id in one query."""
         now = datetime.now(timezone.utc).replace(microsecond=0)

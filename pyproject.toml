@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0.0"]
+discord = ["websockets>=12.0"]
 
 [project.scripts]
 lja = "linkedin_job_alert.cli:main"
